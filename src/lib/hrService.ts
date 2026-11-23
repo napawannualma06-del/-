@@ -1302,8 +1302,27 @@ export async function syncProfileStatusMaskedSummaryByAdmin(
 // ===============================================================
 
 const EMPLOYEE_LOGINS_COLLECTION = 'employee_logins';
+const LOGIN_INDEX_COLLECTION = 'login_index';
 export const HR_ADMIN_EMAILS: readonly string[] = ['gr289514@gmail.com'];
 export const PRIMARY_ADMIN_USER_ID = 'admin_gametpl';
+
+export interface LoginIndexDoc {
+  employeeId: string;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface LoginIndexDuplicateConflict {
+  email: string;
+  employeeIds: string[];
+}
+
+export interface RepairLoginIndexResult {
+  createdCount: number;
+  skippedCount: number;
+  duplicateCount: number;
+  duplicates: LoginIndexDuplicateConflict[];
+}
 
 /**
  * ตรวจสอบว่าอีเมลนี้เป็นอีเมลแอดมิน HR หรือไม่
@@ -1372,23 +1391,53 @@ export async function saveEmployeeLoginLink(
   }
 
   // ตรวจสอบว่าอีเมลนี้ถูกผูกกับพนักงานคนอื่นแล้วหรือไม่
-  const dupQ = query(
-    collection(db, EMPLOYEE_LOGINS_COLLECTION),
-    where('email', '==', cleanEmail)
-  );
-  const dupSnap = await getDocs(dupQ);
+  const [dupSnap, existingLinkSnap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, EMPLOYEE_LOGINS_COLLECTION),
+        where('email', '==', cleanEmail)
+      )
+    ),
+    getDoc(doc(db, EMPLOYEE_LOGINS_COLLECTION, employeeId)),
+  ]);
   for (const d of dupSnap.docs) {
     if (d.id !== employeeId) {
       throw new Error('อีเมลนี้ถูกผูกกับพนักงานคนอื่นแล้ว (1 อีเมลผูกได้แค่ 1 พนักงาน)');
     }
   }
 
+  const previousEmail = existingLinkSnap.exists()
+    ? String((existingLinkSnap.data() as Partial<EmployeeLoginDoc>)?.email || '')
+        .trim()
+        .toLowerCase()
+    : '';
+
+  const now = Date.now();
   const payload: EmployeeLoginDoc = {
     email: cleanEmail,
-    linkedAt: Date.now(),
+    linkedAt: now,
     linkedBy,
   };
-  await setDoc(doc(db, EMPLOYEE_LOGINS_COLLECTION, employeeId), payload);
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, EMPLOYEE_LOGINS_COLLECTION, employeeId), payload);
+
+  // ถ้าพนักงานเคยผูกกับอีเมลเดิมคนละอัน ให้ลบ login_index เดิมออกด้วย
+  if (previousEmail && previousEmail !== cleanEmail && !isHrAdminEmail(previousEmail)) {
+    batch.delete(doc(db, LOGIN_INDEX_COLLECTION, previousEmail));
+  }
+
+  // เขียน login_index/{email} คู่กันใน batch เดียว (ห้ามสร้างให้แอดมินหลัก)
+  if (!isHrAdminEmail(cleanEmail)) {
+    const indexPayload: LoginIndexDoc = {
+      employeeId,
+      updatedAt: now,
+      updatedBy: linkedBy,
+    };
+    batch.set(doc(db, LOGIN_INDEX_COLLECTION, cleanEmail), indexPayload);
+  }
+
+  await batch.commit();
   return {
     employeeId,
     ...payload,
@@ -1396,11 +1445,156 @@ export async function saveEmployeeLoginLink(
 }
 
 /**
- * ยกเลิกการผูก Gmail ของพนักงาน (ลบ employee_logins/{employeeId})
+ * ยกเลิกการผูก Gmail ของพนักงาน (ลบ employee_logins/{employeeId} และ login_index/{email} คู่กัน)
  */
 export async function unlinkEmployeeLoginLink(employeeId: string): Promise<void> {
   if (!employeeId) return;
-  await deleteDoc(doc(db, EMPLOYEE_LOGINS_COLLECTION, employeeId));
+  const linkRef = doc(db, EMPLOYEE_LOGINS_COLLECTION, employeeId);
+  const linkSnap = await getDoc(linkRef);
+  const existingEmail = linkSnap.exists()
+    ? String((linkSnap.data() as Partial<EmployeeLoginDoc>)?.email || '')
+        .trim()
+        .toLowerCase()
+    : '';
+
+  let shouldDeleteIndex = false;
+  if (existingEmail && !isHrAdminEmail(existingEmail)) {
+    try {
+      const idxSnap = await getDoc(doc(db, LOGIN_INDEX_COLLECTION, existingEmail));
+      if (idxSnap.exists()) {
+        const idxEmpId = String((idxSnap.data() as Partial<LoginIndexDoc>)?.employeeId || '');
+        if (!idxEmpId || idxEmpId === employeeId) {
+          shouldDeleteIndex = true;
+        }
+      }
+    } catch {
+      // Fallback: attempt delete in batch anyway
+      shouldDeleteIndex = true;
+    }
+  }
+
+  const batch = writeBatch(db);
+  batch.delete(linkRef);
+  if (shouldDeleteIndex && existingEmail) {
+    batch.delete(doc(db, LOGIN_INDEX_COLLECTION, existingEmail));
+  }
+  await batch.commit();
+}
+
+/**
+ * ซ่อมสมุดจับคู่ login_index จาก employee_logins ทั้งหมด
+ * - ข้ามอีเมลแอดมินหลัก (PRIMARY_ADMIN_USER_ID ใช้แยกอยู่แล้ว)
+ * - ถ้าพบอีเมลซ้ำ 2 พนักงานขึ้นไป จะไม่เขียนอัตโนมัติ แต่คืนรายการซ้ำให้แอดมินสูงสุดเลือกเอง
+ */
+export async function repairLoginIndexFromEmployeeLogins(
+  actorEmail: string
+): Promise<RepairLoginIndexResult> {
+  const actorBy = (actorEmail || '').trim().toLowerCase() || 'super_admin';
+  const [linksSnap, indexSnap] = await Promise.all([
+    getDocs(collection(db, EMPLOYEE_LOGINS_COLLECTION)),
+    getDocs(collection(db, LOGIN_INDEX_COLLECTION)),
+  ]);
+
+  const emailToEmployees = new Map<string, string[]>();
+  linksSnap.forEach((d) => {
+    const data = d.data() as Partial<EmployeeLoginDoc>;
+    const cleanEmail = String(data?.email || '').trim().toLowerCase();
+    if (!cleanEmail || isHrAdminEmail(cleanEmail)) return;
+    const list = emailToEmployees.get(cleanEmail) || [];
+    list.push(d.id);
+    emailToEmployees.set(cleanEmail, list);
+  });
+
+  const existingIndexMap = new Map<string, string>();
+  indexSnap.forEach((d) => {
+    const data = d.data() as Partial<LoginIndexDoc>;
+    const empId = String(data?.employeeId || '').trim();
+    if (empId) {
+      existingIndexMap.set(d.id.trim().toLowerCase(), empId);
+    }
+  });
+
+  const duplicates: LoginIndexDuplicateConflict[] = [];
+  const pendingWrites: Array<{ email: string; employeeId: string }> = [];
+  let skippedCount = 0;
+
+  for (const [email, empIds] of emailToEmployees.entries()) {
+    if (empIds.length > 1) {
+      duplicates.push({ email, employeeIds: empIds.sort() });
+      continue;
+    }
+    const employeeId = empIds[0];
+    if (existingIndexMap.get(email) === employeeId) {
+      skippedCount++;
+    } else {
+      pendingWrites.push({ email, employeeId });
+    }
+  }
+
+  const now = Date.now();
+  const BATCH_CHUNK_SIZE = 400;
+  for (let i = 0; i < pendingWrites.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = pendingWrites.slice(i, i + BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const payload: LoginIndexDoc = {
+        employeeId: item.employeeId,
+        updatedAt: now,
+        updatedBy: actorBy,
+      };
+      batch.set(doc(db, LOGIN_INDEX_COLLECTION, item.email), payload);
+    }
+    await batch.commit();
+  }
+
+  duplicates.sort((a, b) => a.email.localeCompare(b.email));
+
+  return {
+    createdCount: pendingWrites.length,
+    skippedCount,
+    duplicateCount: duplicates.length,
+    duplicates,
+  };
+}
+
+/**
+ * แก้ไขกรณีอีเมลซ้ำใน employee_logins โดยเลือกเก็บไว้ 1 พนักงาน, ยกเลิกผูกพนักงานอื่น และเขียน login_index ใน batch เดียว
+ */
+export async function resolveDuplicateLoginIndexEmail(params: {
+  email: string;
+  keepEmployeeId: string;
+  unlinkEmployeeIds: string[];
+  actorEmail: string;
+}): Promise<void> {
+  const cleanEmail = (params.email || '').trim().toLowerCase();
+  const keepId = (params.keepEmployeeId || '').trim();
+  const actorBy = (params.actorEmail || '').trim().toLowerCase() || 'super_admin';
+
+  if (!cleanEmail || !keepId) {
+    throw new Error('ข้อมูลไม่ครบถ้วนสำหรับแก้ไขรายการซ้ำ');
+  }
+  if (isHrAdminEmail(cleanEmail)) {
+    throw new Error('ห้ามสร้าง login_index ให้อีเมลแอดมินหลัก');
+  }
+
+  const now = Date.now();
+  const batch = writeBatch(db);
+
+  for (const unlinkId of params.unlinkEmployeeIds) {
+    const trimmedId = (unlinkId || '').trim();
+    if (trimmedId && trimmedId !== keepId) {
+      batch.delete(doc(db, EMPLOYEE_LOGINS_COLLECTION, trimmedId));
+    }
+  }
+
+  const indexPayload: LoginIndexDoc = {
+    employeeId: keepId,
+    updatedAt: now,
+    updatedBy: actorBy,
+  };
+  batch.set(doc(db, LOGIN_INDEX_COLLECTION, cleanEmail), indexPayload);
+
+  await batch.commit();
 }
 
 /**
@@ -1963,6 +2157,13 @@ export async function approveAccessRequestBatch(params: {
       linkedAt: now,
       linkedBy: actorBy,
     });
+    if (!isHrAdminEmail(cleanEmail)) {
+      batch.set(doc(db, LOGIN_INDEX_COLLECTION, cleanEmail), {
+        employeeId: resolvedEmployeeId,
+        updatedAt: now,
+        updatedBy: actorBy,
+      });
+    }
     batch.set(doc(db, USER_ROLES_COLLECTION, cleanEmail), {
       role: params.role,
       displayName: cleanDisplayName,
@@ -1988,6 +2189,13 @@ export async function approveAccessRequestBatch(params: {
       linkedAt: now,
       linkedBy: actorBy,
     });
+    if (!isHrAdminEmail(cleanEmail)) {
+      batch.set(doc(db, LOGIN_INDEX_COLLECTION, cleanEmail), {
+        employeeId: targetEmpId,
+        updatedAt: now,
+        updatedBy: actorBy,
+      });
+    }
     batch.set(doc(db, USER_ROLES_COLLECTION, cleanEmail), {
       role: params.role,
       displayName: cleanDisplayName,

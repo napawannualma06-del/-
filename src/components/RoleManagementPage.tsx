@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
+  AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Eye,
   EyeOff,
   History,
@@ -19,6 +23,7 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
@@ -35,7 +40,11 @@ import {
   isHrAdminEmail,
   lockHrAdminEmailSession,
   maskEmailForDisplay,
+  PRIMARY_ADMIN_USER_ID,
   rejectAccessRequest,
+  repairLoginIndexFromEmployeeLogins,
+  RepairLoginIndexResult,
+  resolveDuplicateLoginIndexEmail,
   reverifyGoogleSessionForUnlock,
   revokeUserRoleWithAudit,
   saveUserRoleWithAudit,
@@ -43,7 +52,12 @@ import {
   SYSTEM_ROLE_LABELS,
   VALID_SYSTEM_ROLES,
 } from '../lib/hrService';
-import { usePermissions } from '../lib/permissions';
+import {
+  getRoleCapabilities,
+  PERMISSION_RULES,
+  PermissionKey,
+  usePermissions,
+} from '../lib/permissions';
 import { useStore } from '../store/useStore';
 import {
   AccessRequestDoc,
@@ -118,7 +132,7 @@ export function RoleManagementPage() {
   const googleLoginEmail =
     user?.authMethod === 'google' && user?.email ? user.email.trim().toLowerCase() : null;
 
-  const [activeTab, setActiveTab] = useState<'manage' | 'audit'>('manage');
+  const [activeTab, setActiveTab] = useState<'manage' | 'audit' | 'guide'>('manage');
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
@@ -147,6 +161,12 @@ export function RoleManagementPage() {
   // Saving indicator per email
   const [savingEmail, setSavingEmail] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // Login index repair & duplicate conflict resolution state (super admin only)
+  const [repairingIndex, setRepairingIndex] = useState<boolean>(false);
+  const [repairResult, setRepairResult] = useState<RepairLoginIndexResult | null>(null);
+  const [selectedKeepByEmail, setSelectedKeepByEmail] = useState<Record<string, string>>({});
+  const [resolvingDupEmail, setResolvingDupEmail] = useState<string | null>(null);
 
   const loadAllData = useCallback(async () => {
     if (!isFirebaseSuperVerified) {
@@ -500,6 +520,122 @@ export function RoleManagementPage() {
       .sort((a, b) => a.label.localeCompare(b.label, 'th'));
   }, [registeredUsers, hrProfilesMap, employeeLinksMap]);
 
+  // ความพร้อมก่อนปิด PIN: พนักงานที่อนุมัติแล้วแต่ยังไม่ได้ผูก Gmail (ยกเว้นบัญชีหลัก Game และบัญชีสิทธิ์อย่างเดียว / ไม่ใช่พนักงาน)
+  const pinReadinessUnlinkedEmployees = useMemo(() => {
+    return (registeredUsers || [])
+      .filter((u) => {
+        if (u.accountStatus === 'pending' || u.accountStatus === 'rejected') return false;
+        if (u.uid === PRIMARY_ADMIN_USER_ID) return false;
+        if ((u.username || '').trim().toLowerCase() === 'gametpl') return false;
+        if (u.isRoleOnlyUser) return false;
+        if (hrProfilesMap[u.uid]?.notEmployee) return false;
+        const hasLinkedGmail = Boolean(
+          employeeLinksMap[u.uid] && employeeLinksMap[u.uid].trim()
+        );
+        return !hasLinkedGmail;
+      })
+      .map((u) => {
+        const hrProf = hrProfilesMap[u.uid];
+        const fullName = (hrProf?.fullName || '').trim();
+        const nickname = (hrProf?.nickname || '').trim();
+        const displayName = fullName || u.name || u.username || u.uid;
+        return {
+          uid: u.uid,
+          username: u.username || '',
+          displayName,
+          nickname,
+          position: (hrProf?.position || '').trim(),
+        };
+      })
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, 'th'));
+  }, [registeredUsers, hrProfilesMap, employeeLinksMap]);
+
+  const formatEmployeeDisplay = useCallback(
+    (empId: string) => {
+      const hrProf = hrProfilesMap[empId];
+      const regUser = registeredUsers.find((u) => u.uid === empId);
+      const baseName = (hrProf?.fullName || '').trim() || (regUser?.name || '').trim() || empId;
+      const nickname = (hrProf?.nickname || '').trim();
+      const username = regUser?.username ? `@${regUser.username}` : empId;
+      return nickname ? `${baseName} (${nickname}) · ${username}` : `${baseName} · ${username}`;
+    },
+    [hrProfilesMap, registeredUsers]
+  );
+
+  const handleRepairLoginIndex = async () => {
+    if (!isFirebaseSuperVerified) {
+      setErrorMsg('กรุณายืนยันตัวตนแอดมินสูงสุดก่อนซ่อมสมุดจับคู่');
+      return;
+    }
+    setRepairingIndex(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const currentActorEmail = (auth.currentUser?.email || authEmail || '').trim().toLowerCase();
+      const result = await repairLoginIndexFromEmployeeLogins(currentActorEmail || 'super_admin');
+      setRepairResult(result);
+      const nextKeep: Record<string, string> = {};
+      result.duplicates.forEach((dup) => {
+        if (dup.employeeIds.length > 0) {
+          nextKeep[dup.email] = dup.employeeIds[0];
+        }
+      });
+      setSelectedKeepByEmail(nextKeep);
+      setSuccessMsg(
+        `ซ่อมสมุดจับคู่เสร็จสิ้น: เขียนใหม่ ${result.createdCount} รายการ, ข้าม ${result.skippedCount} รายการ, ซ้ำ ${result.duplicateCount} รายการ`
+      );
+      await loadAllData();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการซ่อมสมุดจับคู่');
+    } finally {
+      setRepairingIndex(false);
+    }
+  };
+
+  const handleResolveDuplicateEmail = async (dupEmail: string, employeeIds: string[]) => {
+    if (!isFirebaseSuperVerified) {
+      setErrorMsg('กรุณายืนยันตัวตนแอดมินสูงสุดก่อนดำเนินการ');
+      return;
+    }
+    const keepEmployeeId = selectedKeepByEmail[dupEmail] || employeeIds[0];
+    if (!keepEmployeeId) return;
+
+    setResolvingDupEmail(dupEmail);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const currentActorEmail = (auth.currentUser?.email || authEmail || '').trim().toLowerCase();
+      const unlinkEmployeeIds = employeeIds.filter((id) => id !== keepEmployeeId);
+      await resolveDuplicateLoginIndexEmail({
+        email: dupEmail,
+        keepEmployeeId,
+        unlinkEmployeeIds,
+        actorEmail: currentActorEmail || 'super_admin',
+      });
+
+      setRepairResult((prev) => {
+        if (!prev) return null;
+        const remaining = prev.duplicates.filter((d) => d.email !== dupEmail);
+        return {
+          ...prev,
+          createdCount: prev.createdCount + 1,
+          duplicateCount: remaining.length,
+          duplicates: remaining,
+        };
+      });
+      setSuccessMsg(
+        `แก้ไขรายการซ้ำ ${maskEmailForDisplay(dupEmail)} เรียบร้อยแล้ว (ผูกกับ ${formatEmployeeDisplay(
+          keepEmployeeId
+        )} และยกเลิกผูกอีก ${unlinkEmployeeIds.length} รายการ)`
+      );
+      await loadAllData();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการแก้ไขรายการซ้ำ');
+    } finally {
+      setResolvingDupEmail(null);
+    }
+  };
+
   const handleApproveRequest = async (req: AccessRequestDoc) => {
     if (!isFirebaseSuperVerified) {
       setErrorMsg('กรุณายืนยันตัวตนแอดมินสูงสุดก่อนดำเนินการ');
@@ -775,11 +911,20 @@ export function RoleManagementPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start md:self-center">
+          <div className="flex items-center flex-wrap gap-2 self-start md:self-center">
+            <button
+              type="button"
+              onClick={handleRepairLoginIndex}
+              disabled={repairingIndex || loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Wrench className={`w-3.5 h-3.5 ${repairingIndex ? 'animate-spin' : ''}`} />
+              {repairingIndex ? 'กำลังซ่อมสมุดจับคู่...' : 'ซ่อมสมุดจับคู่'}
+            </button>
             <button
               type="button"
               onClick={() => handleLockAdminSession(false)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 transition-colors cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" />
               ล็อกสิทธิ์แอดมิน
@@ -788,7 +933,7 @@ export function RoleManagementPage() {
               type="button"
               onClick={loadAllData}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               รีเฟรชข้อมูล
@@ -797,11 +942,11 @@ export function RoleManagementPage() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-2 mt-6 pt-4 border-t border-zinc-100 dark:border-zinc-800">
+        <div className="flex items-center flex-wrap gap-2 mt-6 pt-4 border-t border-zinc-100 dark:border-zinc-800">
           <button
             type="button"
             onClick={() => setActiveTab('manage')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all ${
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
               activeTab === 'manage'
                 ? 'bg-purple-600 text-white shadow-sm'
                 : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
@@ -825,7 +970,7 @@ export function RoleManagementPage() {
           <button
             type="button"
             onClick={() => setActiveTab('audit')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all ${
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
               activeTab === 'audit'
                 ? 'bg-purple-600 text-white shadow-sm'
                 : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
@@ -835,6 +980,21 @@ export function RoleManagementPage() {
             <span>ประวัติการเปลี่ยนสิทธิ์</span>
             <span className="text-xs opacity-75">({auditLogs.length})</span>
           </button>
+
+          {isSuperAdminAccess && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('guide')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                activeTab === 'guide'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              <span>คู่มือสิทธิ์</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -853,8 +1013,203 @@ export function RoleManagementPage() {
         </div>
       )}
 
+      {/* Repair Login Index Summary & Duplicate Conflict Resolution */}
+      {repairResult && (
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-indigo-200 dark:border-indigo-900/70 p-5 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <Wrench className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  สรุปผลการซ่อมสมุดจับคู่ (login_index)
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  เทียบข้อมูลจาก employee_logins ทั้งหมด (ข้ามอีเมลแอดมินหลัก)
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center flex-wrap gap-2 text-xs font-semibold">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                เขียนใหม่ {repairResult.createdCount} รายการ
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                ข้าม {repairResult.skippedCount} รายการ
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-lg border ${
+                  repairResult.duplicateCount > 0
+                    ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
+                    : 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700'
+                }`}
+              >
+                ซ้ำ {repairResult.duplicateCount} รายการ
+              </span>
+            </div>
+          </div>
+
+          {repairResult.duplicates.length > 0 && (
+            <div className="space-y-3 pt-3 border-t border-zinc-100 dark:border-zinc-800">
+              <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  พบอีเมลที่ผูกซ้ำกับพนักงานหลายคน (ระบบไม่เขียนทับอัตโนมัติ กรุณาเลือกเจ้าของที่ถูกต้อง)
+                </span>
+              </div>
+              {repairResult.duplicates.map((dup) => {
+                const chosenId = selectedKeepByEmail[dup.email] || dup.employeeIds[0] || '';
+                const isResolving = resolvingDupEmail === dup.email;
+                return (
+                  <div
+                    key={dup.email}
+                    className="p-4 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/60 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Mail className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                        <span className="font-mono text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                          {dup.email}
+                        </span>
+                        <span className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                          ({dup.employeeIds.length} พนักงาน)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isResolving || !chosenId}
+                        onClick={() => handleResolveDuplicateEmail(dup.email, dup.employeeIds)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {isResolving ? 'กำลังบันทึก...' : 'ยืนยันเจ้าของที่เลือก & ยกเลิกคนอื่น'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {dup.employeeIds.map((empId) => (
+                        <label
+                          key={empId}
+                          className={`flex items-center gap-2.5 p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                            chosenId === empId
+                              ? 'bg-white dark:bg-zinc-900 border-rose-400 dark:border-rose-600 ring-1 ring-rose-400/40'
+                              : 'bg-white/60 dark:bg-zinc-900/50 border-zinc-200 dark:border-zinc-800 hover:bg-white dark:hover:bg-zinc-900'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name={`dup_${dup.email}`}
+                            value={empId}
+                            checked={chosenId === empId}
+                            onChange={() =>
+                              setSelectedKeepByEmail((prev) => ({
+                                ...prev,
+                                [dup.email]: empId,
+                              }))
+                            }
+                            className="accent-rose-600"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              {formatEmployeeDisplay(empId)}
+                            </div>
+                            <div className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
+                              UID: {empId}
+                            </div>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {activeTab === 'manage' ? (
         <div className="space-y-6">
+          {/* Box: ความพร้อมก่อนปิด PIN (Super Admin Only) */}
+          <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    pinReadinessUnlinkedEmployees.length === 0
+                      ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+                      ความพร้อมก่อนปิด PIN
+                    </h2>
+                    {pinReadinessUnlinkedEmployees.length === 0 ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        พร้อมปิด PIN
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
+                        ยังไม่ผูก Gmail {pinReadinessUnlinkedEmployees.length} คน
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    ตรวจสอบพนักงานที่อนุมัติแล้วแต่ยังไม่ได้ผูก Gmail (ยกเว้นบัญชีหลัก Game ที่ใช้ Google แอดมินหลัก)
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {pinReadinessUnlinkedEmployees.length === 0 ? (
+              <div className="flex items-center gap-3 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300">
+                <CheckCircle2 className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <div className="text-sm font-semibold">
+                  พร้อมปิด PIN — พนักงานที่อนุมัติแล้วทุกคนผูก Gmail ครบถ้วนแล้ว
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-100 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden">
+                {pinReadinessUnlinkedEmployees.map((emp) => (
+                  <div
+                    key={emp.uid}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 bg-zinc-50/50 dark:bg-zinc-900/40 hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                          {emp.displayName}
+                          {emp.nickname ? ` (${emp.nickname})` : ''}
+                        </span>
+                        {emp.position && (
+                          <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                            · {emp.position}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                        {emp.username ? `@${emp.username} · ` : ''}
+                        {emp.uid}
+                      </div>
+                    </div>
+                    <Link
+                      to="/hr"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shrink-0 self-start sm:self-center"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>ไปผูก Gmail</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Box: คำขอสิทธิ์ใหม่ (access_requests status == 'pending') */}
           <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm">
             <div className="flex items-center justify-between gap-2 mb-4">
@@ -1362,7 +1717,7 @@ export function RoleManagementPage() {
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === 'audit' ? (
         /* Tab 2: ประวัติการเปลี่ยนสิทธิ์ (role_audit) */
         <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 shadow-sm">
           <div className="mb-4">
@@ -1438,7 +1793,235 @@ export function RoleManagementPage() {
             </table>
           </div>
         </div>
-      )}
+      ) : activeTab === 'guide' && isSuperAdminAccess ? (
+        /* Tab 3: คู่มือสิทธิ์ (สร้างอัตโนมัติจาก PERMISSION_RULES และ getRoleCapabilities — เฉพาะ manageRoles === true) */
+        <PermissionGuideSection />
+      ) : null}
+    </div>
+  );
+}
+
+const GUIDE_ROLE_COLUMNS: ReadonlyArray<{ role: SystemRole; shortLabel: string }> = [
+  { role: 'employee', shortLabel: 'พนักงาน' },
+  { role: 'supervisor', shortLabel: 'หัวหน้า' },
+  { role: 'hr', shortLabel: 'HR' },
+  { role: 'executive', shortLabel: 'ผู้บริหาร' },
+  { role: 'super', shortLabel: 'super' },
+];
+
+const BASELINE_EVERYONE_CAPABILITY = {
+  menuName: 'สิทธิ์พื้นฐานที่ทุกคนทำได้',
+  description:
+    'คิวงาน แชท Agent แมส QR, ส่ง OT/เบิกเงิน/แจ้งปัญหาของตัวเอง, ดูตารางกะ, แดชบอร์ดแท็บเคส',
+};
+
+function PermissionGuideSection() {
+  const permissionKeys = useMemo(
+    () => Object.keys(PERMISSION_RULES) as PermissionKey[],
+    []
+  );
+
+  return (
+    <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-6 shadow-sm space-y-5">
+      <div className="flex items-start gap-3">
+        <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+          <BookOpen className="w-5 h-5" />
+        </div>
+        <div>
+          <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+            คู่มือสิทธิ์การใช้งานระบบตามระดับ (Role Permission Guide)
+          </h2>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+            ตารางนี้อ่านค่าตรงจาก PERMISSION_RULES ในโค้ดจริงโดยอัตโนมัติ เพื่อให้ตรงกับสิทธิ์ที่ระบบบังคับใช้เสมอ
+          </p>
+        </div>
+      </div>
+
+      {/* Desktop View: Table built dynamically from PERMISSION_RULES */}
+      <div className="hidden md:block overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-xl">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="bg-zinc-50 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-800 text-xs font-bold text-zinc-700 dark:text-zinc-200">
+              <th className="py-3 px-4 min-w-[260px]">เมนู / การกระทำ</th>
+              {GUIDE_ROLE_COLUMNS.map((col) => (
+                <th key={col.role} className="py-3 px-3 text-center whitespace-nowrap">
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border ${getRoleBadgeStyle(
+                      col.role
+                    )}`}
+                  >
+                    {col.shortLabel}
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
+            {/* แถวบนสุด: สิ่งที่ทุกคนทำได้ */}
+            <tr className="bg-emerald-50/50 dark:bg-emerald-950/20">
+              <td className="py-3.5 px-4 align-top">
+                <div className="font-bold text-emerald-900 dark:text-emerald-200">
+                  {BASELINE_EVERYONE_CAPABILITY.menuName}
+                </div>
+                <div className="text-xs text-emerald-700 dark:text-emerald-300/90 mt-0.5 leading-relaxed">
+                  {BASELINE_EVERYONE_CAPABILITY.description}
+                </div>
+              </td>
+              {GUIDE_ROLE_COLUMNS.map((col) => (
+                <td key={col.role} className="py-3.5 px-3 text-center align-middle whitespace-nowrap">
+                  <span className="text-base" title="ใช้งานได้">
+                    ✅
+                  </span>
+                </td>
+              ))}
+            </tr>
+
+            {/* แถวจาก PERMISSION_RULES */}
+            {permissionKeys.map((key) => {
+              const rule = PERMISSION_RULES[key];
+              return (
+                <tr
+                  key={key}
+                  className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors"
+                >
+                  <td className="py-3 px-4 align-top">
+                    <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                      {rule.menuName}
+                    </div>
+                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                      {rule.description}
+                    </div>
+                  </td>
+                  {GUIDE_ROLE_COLUMNS.map((col) => {
+                    const hasAccess = rule.roles.includes(col.role);
+                    const isReadOnly =
+                      hasAccess && Boolean(rule.readOnlyRoles?.includes(col.role));
+
+                    return (
+                      <td
+                        key={col.role}
+                        className="py-3 px-3 text-center align-middle whitespace-nowrap"
+                      >
+                        {isReadOnly ? (
+                          <span className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                            👁️ ดูอย่างเดียว
+                          </span>
+                        ) : hasAccess ? (
+                          <span className="text-base" title="ใช้งานได้">
+                            ✅
+                          </span>
+                        ) : (
+                          <span
+                            className="text-zinc-300 dark:text-zinc-600 font-semibold select-none"
+                            aria-label="ไม่มีสิทธิ์"
+                          >
+                            —
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Mobile View: Per-Role Cards built dynamically via getRoleCapabilities (no horizontal overflow) */}
+      <div className="md:hidden space-y-3">
+        {GUIDE_ROLE_COLUMNS.map((col) => {
+          const capabilities = getRoleCapabilities(col.role);
+          return (
+            <div
+              key={col.role}
+              className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-800/40 overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold border shrink-0 ${getRoleBadgeStyle(
+                      col.role
+                    )}`}
+                  >
+                    {col.shortLabel}
+                  </span>
+                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                    {SYSTEM_ROLE_LABELS[col.role]}
+                  </span>
+                </div>
+                <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 shrink-0">
+                  +{capabilities.length} สิทธิ์เพิ่ม
+                </span>
+              </div>
+
+              <div className="p-3.5 space-y-2.5 text-xs">
+                {/* สิทธิ์พื้นฐานที่ทุกคนทำได้ */}
+                <div className="p-2.5 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60">
+                  <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-start gap-1.5">
+                    <span className="shrink-0">✅</span>
+                    <span>{BASELINE_EVERYONE_CAPABILITY.menuName}</span>
+                  </div>
+                  <p className="text-emerald-700 dark:text-emerald-300/90 mt-1 leading-relaxed">
+                    {BASELINE_EVERYONE_CAPABILITY.description}
+                  </p>
+                </div>
+
+                {capabilities.length === 0 ? (
+                  <div className="px-2.5 py-2 text-zinc-500 dark:text-zinc-400">
+                    ใช้สิทธิ์พื้นฐานของพนักงานทั่วไป ไม่มีเมนูจัดการเพิ่มเติม
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {capabilities.map((cap) => (
+                      <li
+                        key={cap.key}
+                        className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-zinc-900 dark:text-zinc-100 leading-snug">
+                            {cap.menuName}
+                          </span>
+                          {cap.access === 'read_only' ? (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
+                              👁️ ดูอย่างเดียว
+                            </span>
+                          ) : (
+                            <span className="shrink-0" title="ใช้งานได้">
+                              ✅
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
+                          {cap.description}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* หมายเหตุสำคัญใต้ตาราง */}
+      <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 p-4 space-y-2 text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+        <div className="font-bold text-zinc-900 dark:text-zinc-100">หมายเหตุสำคัญ</div>
+        <p>
+          <span className="font-bold text-purple-700 dark:text-purple-300">(ก)</span>{' '}
+          สิทธิ์ตามระดับในตารางนี้มีผลเฉพาะตอนเข้าสู่ระบบด้วย <strong>Google</strong> เท่านั้น
+        </p>
+        <p>
+          <span className="font-bold text-purple-700 dark:text-purple-300">(ข)</span>{' '}
+          แอดมินเดิมที่เข้าด้วย PIN (Game/Napawan) เห็นทุกเมนูเหมือนเดิม แต่การเปิดข้อมูลลับ HR
+          ต้องยืนยันตัวตนด้วย Google หรือรหัสผ่านแอดมิน
+        </p>
+        <p>
+          <span className="font-bold text-purple-700 dark:text-purple-300">(ค)</span>{' '}
+          ผู้บริหารดูได้แต่แก้ไข/อนุมัติไม่ได้ โดยระบบฐานข้อมูล (Firestore Rules) บังคับสิทธิ์นี้ด้วย
+        </p>
+      </div>
     </div>
   );
 }

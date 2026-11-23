@@ -116,6 +116,146 @@ function ensureAuthRoleSubscription() {
   }
 }
 
+export type PermissionKey =
+  | 'viewAdminDashboard'
+  | 'manageCases'
+  | 'viewOTAdmin'
+  | 'approveOT'
+  | 'viewShiftsAdmin'
+  | 'manageShifts'
+  | 'viewAdvanceAdmin'
+  | 'approveAdvance'
+  | 'viewHRPrivate'
+  | 'editHRPrivate'
+  | 'manageUsers'
+  | 'viewAllTechnicalIssues'
+  | 'manageTechnicalIssues'
+  | 'manageRoles'
+  | 'manageApiIntegration';
+
+export interface PermissionRuleDefinition {
+  roles: readonly SystemRole[];
+  readOnlyRoles?: readonly SystemRole[];
+  menuName: string;
+  description: string;
+}
+
+/**
+ * ตารางกฎสิทธิ์กลาง (Single Source of Truth)
+ * ใช้ทั้งใน computePermissions, getRoleCapabilities และตาราง "คู่มือสิทธิ์" ในหน้า /roles
+ */
+export const PERMISSION_RULES: Record<PermissionKey, PermissionRuleDefinition> = {
+  viewAdminDashboard: {
+    roles: ['supervisor', 'hr', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'แดชบอร์ดภาพรวม',
+    description: 'ดูสถิติเคสทั้งทีม ตารางผลงาน และยอดรออนุมัติภาพรวม (OT/เบิกเงิน)',
+  },
+  manageCases: {
+    roles: ['supervisor', 'super'],
+    menuName: 'จัดการเคส (คิวงาน / แดชบอร์ด)',
+    description: 'โอนเคส คืนเคส ปิดเคส หรือลบ/ยกเลิกเคสในคิวงาน',
+  },
+  viewOTAdmin: {
+    roles: ['supervisor', 'hr', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'OT รวมทุกคน (หน้า HR)',
+    description: 'ดูรายการขอทำ OT ของพนักงานทั้งหมดในระบบ',
+  },
+  approveOT: {
+    roles: ['supervisor', 'hr', 'super'],
+    menuName: 'อนุมัติ / แก้ไข OT',
+    description: 'อนุมัติ ปฏิเสธ แก้วันที่หรือประเภท OT และลบรายการ OT',
+  },
+  viewShiftsAdmin: {
+    roles: ['supervisor', 'hr', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'ตารางกะส่วนจัดการ (หน้า HR)',
+    description: 'ดูตารางกะและรูปแบบกะการทำงานของพนักงานทั้งทีม',
+  },
+  manageShifts: {
+    roles: ['supervisor', 'hr', 'super'],
+    menuName: 'จัดตารางกะ / แก้กะงาน',
+    description: 'กำหนด แก้ไข และบันทึกตารางกะการทำงานของพนักงาน',
+  },
+  viewAdvanceAdmin: {
+    roles: ['hr', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'เบิกเงินรวมทุกคน (หน้า HR)',
+    description: 'ดูรายการขอเบิกเงินล่วงหน้าของพนักงานทั้งหมด',
+  },
+  approveAdvance: {
+    roles: ['hr', 'super'],
+    menuName: 'อนุมัติเบิกเงิน & แนบสลิป',
+    description: 'อนุมัติ ปฏิเสธ และแนบสลิปโอนเงินเบิกล่วงหน้า',
+  },
+  viewHRPrivate: {
+    roles: ['hr', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'ข้อมูลลับ HR / เงินเดือน / 50 ทวิ',
+    description: 'ดูเงินเดือน เลขบัตร ปชช. สลิปเงินเดือน 50 ทวิ และสรุปรายปี',
+  },
+  editHRPrivate: {
+    roles: ['hr', 'super'],
+    menuName: 'แก้ไขข้อมูลลับ HR & ทำเงินเดือน',
+    description: 'แก้ไขข้อมูลลับ อนุมัติคำขอแก้ประวัติ ยืนยัน/ลบสลิปเงินเดือนและ 50 ทวิ',
+  },
+  manageUsers: {
+    roles: ['hr', 'super'],
+    menuName: 'จัดการพนักงาน & บัญชีผู้ใช้',
+    description: 'อนุมัติผู้สมัครใหม่ ผูก Gmail รีเซ็ตรหัสผ่าน และจัดการ QR พนักงาน',
+  },
+  viewAllTechnicalIssues: {
+    roles: ['supervisor', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'ปัญหาเทคนิครวมทุกคน',
+    description: 'ดูรายการแจ้งปัญหาด้านเทคนิคของพนักงานทุกคนในระบบ',
+  },
+  manageTechnicalIssues: {
+    roles: ['supervisor', 'super'],
+    menuName: 'จัดการปัญหาเทคนิค',
+    description: 'เปลี่ยนสถานะงานซ่อม บันทึกหมายเหตุแอดมิน และลบรายการปัญหา',
+  },
+  manageRoles: {
+    roles: ['super'],
+    menuName: 'จัดการสิทธิ์ผู้ใช้งาน (/roles)',
+    description: 'กำหนด/ถอนสิทธิ์ อนุมัติคำขอสิทธิ์ Google ซ่อมสมุดจับคู่ และดูประวัติ',
+  },
+  manageApiIntegration: {
+    roles: ['super'],
+    menuName: 'API เว็บหลัก (แดชบอร์ด)',
+    description: 'จัดการ API Key และทดสอบการเชื่อมต่อยืนยันเคสกับเว็บหลัก',
+  },
+};
+
+export interface RoleCapabilityItem {
+  key: PermissionKey;
+  menuName: string;
+  description: string;
+  access: 'full' | 'read_only';
+}
+
+/**
+ * คืนรายการสิทธิ์ทั้งหมดของระดับสิทธิ์ที่ระบุ โดยอ่านจาก PERMISSION_RULES ตัวเดียว
+ */
+export function getRoleCapabilities(role: SystemRole): RoleCapabilityItem[] {
+  const keys = Object.keys(PERMISSION_RULES) as PermissionKey[];
+  const capabilities: RoleCapabilityItem[] = [];
+  for (const key of keys) {
+    const rule = PERMISSION_RULES[key];
+    if (rule.roles.includes(role)) {
+      const isReadOnly = Boolean(rule.readOnlyRoles?.includes(role));
+      capabilities.push({
+        key,
+        menuName: rule.menuName,
+        description: rule.description,
+        access: isReadOnly ? 'read_only' : 'full',
+      });
+    }
+  }
+  return capabilities;
+}
+
 export interface PermissionsResult {
   loading: boolean;
   isLegacyAdmin: boolean;
@@ -135,7 +275,7 @@ export interface PermissionsResult {
    */
   can: (allowedRoles: readonly SystemRole[]) => boolean;
 
-  // ตารางสิทธิ์ตามข้อ 2
+  // ตารางสิทธิ์ตาม PERMISSION_RULES
   viewAdminDashboard: boolean;
   manageCases: boolean;
   viewOTAdmin: boolean;
@@ -205,36 +345,36 @@ export function computePermissions(
     return allowedRoles.includes(liveRole);
   };
 
-  // 1. viewAdminDashboard (แดชบอร์ดเคส/ปัญหาเทคนิค): supervisor, executive(ดูอย่างเดียว), super
-  const viewAdminDashboard = can(['supervisor', 'executive', 'super']);
+  // 1. viewAdminDashboard (แดชบอร์ดภาพรวม): supervisor, hr, executive(ดูอย่างเดียว), super
+  const viewAdminDashboard = can(PERMISSION_RULES.viewAdminDashboard.roles);
 
   // 2. manageCases (ลบ/โอน/แก้เคสใน Queue, CreditCheckDutyStation, AdminDashboard): supervisor, super
-  const manageCases = can(['supervisor', 'super']);
+  const manageCases = can(PERMISSION_RULES.manageCases.roles);
 
   // 3. approveOT + แก้วันที่ OT + ตารางกะ: supervisor, hr, super; executive ดูได้แต่ไม่มีปุ่มอนุมัติ/แก้
-  const viewOTAdmin = can(['supervisor', 'hr', 'executive', 'super']);
-  const approveOT = can(['supervisor', 'hr', 'super']);
-  const viewShiftsAdmin = can(['supervisor', 'hr', 'executive', 'super']);
-  const manageShifts = can(['supervisor', 'hr', 'super']);
+  const viewOTAdmin = can(PERMISSION_RULES.viewOTAdmin.roles);
+  const approveOT = can(PERMISSION_RULES.approveOT.roles);
+  const viewShiftsAdmin = can(PERMISSION_RULES.viewShiftsAdmin.roles);
+  const manageShifts = can(PERMISSION_RULES.manageShifts.roles);
 
   // 4. approveAdvance + แนบสลิปโอน: hr, super; executive ดูอย่างเดียว
-  const viewAdvanceAdmin = can(['hr', 'executive', 'super']);
-  const approveAdvance = can(['hr', 'super']);
+  const viewAdvanceAdmin = can(PERMISSION_RULES.viewAdvanceAdmin.roles);
+  const approveAdvance = can(PERMISSION_RULES.approveAdvance.roles);
 
   // 5. viewHRPrivate / payroll / 50 ทวิ / สรุปรายปี: hr, super เขียนได้; executive ดูอย่างเดียว ไม่มีปุ่มบันทึก/ยืนยัน/ลบ
-  const viewHRPrivate = can(['hr', 'executive', 'super']);
-  const editHRPrivate = can(['hr', 'super']);
+  const viewHRPrivate = can(PERMISSION_RULES.viewHRPrivate.roles);
+  const editHRPrivate = can(PERMISSION_RULES.editHRPrivate.roles);
 
   // 6. manageUsers (แท็บจัดการพนักงาน, UserManagementModal, อนุมัติผู้สมัคร, รีเซ็ตรหัส, EmployeeQRModal ส่วนแอดมิน, ChangePasswordModal ส่วนแอดมิน): hr, super
-  const manageUsers = can(['hr', 'super']);
+  const manageUsers = can(PERMISSION_RULES.manageUsers.roles);
 
   // 7. manageRoles (/roles) และ AdminApiIntegration (API key): super เท่านั้น
-  const manageRoles = can(['super']);
-  const manageApiIntegration = can(['super']);
+  const manageRoles = can(PERMISSION_RULES.manageRoles.roles);
+  const manageApiIntegration = can(PERMISSION_RULES.manageApiIntegration.roles);
 
   // 8. TechnicalIssueModal ส่วนแอดมิน (บันทึกแอดมิน/เปลี่ยนสถานะ): supervisor, super
-  const viewAllTechnicalIssues = can(['supervisor', 'executive', 'super']);
-  const manageTechnicalIssues = can(['supervisor', 'super']);
+  const viewAllTechnicalIssues = can(PERMISSION_RULES.viewAllTechnicalIssues.roles);
+  const manageTechnicalIssues = can(PERMISSION_RULES.manageTechnicalIssues.roles);
 
   // 9. HRPage: เข้าได้ถ้ามีสิทธิ์อย่างน้อย 1 แท็บ
   const canAccessHRPage =

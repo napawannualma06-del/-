@@ -104,12 +104,15 @@ export function TechnicalIssueModal({
   // Subscribe to technical_issues collection
   useEffect(() => {
     if (!isOpen) return;
+    if (!viewAllTechnicalIssues && !user?.uid) {
+      setIssues([]);
+      setLoading(false);
+      return;
+    }
 
     const q = viewAllTechnicalIssues
       ? query(collection(db, 'technical_issues'), orderBy('createdAt', 'desc'), limit(80))
-      : user?.uid
-      ? query(collection(db, 'technical_issues'), where('reporterId', '==', user.uid), limit(50))
-      : query(collection(db, 'technical_issues'), orderBy('createdAt', 'desc'), limit(50));
+      : query(collection(db, 'technical_issues'), where('reporterId', '==', user!.uid), limit(50));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
@@ -117,6 +120,7 @@ export function TechnicalIssueModal({
         snapshot.forEach((docSnap) => {
           list.push({ id: docSnap.id, ...docSnap.data() } as TechnicalIssue);
         });
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         setIssues(list);
         setLoading(false);
       },

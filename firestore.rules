@@ -363,6 +363,11 @@ service cloud.firestore {
       allow write: if canHrWrite();
     }
 
+    match /login_index/{email} {
+      allow read: if canHrRead() || (request.auth != null && 'email' in request.auth.token && request.auth.token.email.lower() == email);
+      allow write: if canHrWrite();
+    }
+
     match /hr_private/{employeeId} {
       allow read: if canHrRead() || isOwnerEmployee(employeeId);
       allow write: if canHrWrite();

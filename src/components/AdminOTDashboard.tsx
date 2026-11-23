@@ -126,6 +126,12 @@ export function AdminOTDashboard() {
 
   // Load OT requests for current/selected cycle (26-25) via getDocs with limit(100)
   const fetchCycleRequests = async (isLoadMore = false) => {
+    if (!viewOTAdmin) {
+      setRequests([]);
+      setLoading(false);
+      setLoadingMore(false);
+      return;
+    }
     if (isLoadMore) {
       setLoadingMore(true);
     } else {
@@ -186,7 +192,7 @@ export function AdminOTDashboard() {
 
   useEffect(() => {
     fetchCycleRequests(false);
-  }, [selectedCycleKey]);
+  }, [selectedCycleKey, viewOTAdmin]);
 
   // Filter requests by cycle period (26th prev month to 25th current month)
   const cycleRequests = useMemo(() => {

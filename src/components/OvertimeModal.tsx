@@ -272,13 +272,16 @@ export function OvertimeModal({
   // Subscribe to overtime_requests collection (Strictly isolated by role)
   useEffect(() => {
     if (!isOpen) return;
+    if (!isAdmin && !user?.uid) {
+      setRequests([]);
+      setLoading(false);
+      return;
+    }
 
     setLoading(true);
     const q = isAdmin
       ? query(collection(db, 'overtime_requests'), orderBy('createdAt', 'desc'), limit(100))
-      : user?.uid
-      ? query(collection(db, 'overtime_requests'), where('employeeId', '==', user.uid), limit(50))
-      : query(collection(db, 'overtime_requests'), orderBy('createdAt', 'desc'), limit(50));
+      : query(collection(db, 'overtime_requests'), where('employeeId', '==', user!.uid), limit(50));
 
     const unsubscribe = onSnapshot(
       q,
@@ -291,23 +294,13 @@ export function OvertimeModal({
           } else {
             // Strictly guard: non-admin employee can ONLY access and see their own requests!
             const currentUid = (user?.uid || '').toLowerCase();
-            const currentUsername = (user?.username || '').toLowerCase();
-            const currentName = (user?.name || '').toLowerCase();
-
             const rUid = (req.employeeId || '').toLowerCase();
-            const rUsername = (req.employeeUsername || '').toLowerCase();
-            const rName = (req.employeeName || '').toLowerCase();
-
-            const isOwn =
-              (currentUid && rUid === currentUid) ||
-              (currentUsername && rUsername === currentUsername) ||
-              (currentName && rName === currentName);
-
-            if (isOwn) {
+            if (currentUid && rUid === currentUid) {
               list.push(req);
             }
           }
         });
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
         setRequests(list);
         setLoading(false);
       },
@@ -318,7 +311,7 @@ export function OvertimeModal({
     );
 
     return () => unsubscribe();
-  }, [isOpen, isAdmin, user]);
+  }, [isOpen, isAdmin, user?.uid]);
 
   // Submit Form: ขอทำ OT
   const handleSubmitRequest = async (e: React.FormEvent) => {

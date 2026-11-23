@@ -70,7 +70,7 @@ const STATUS_CONFIG: Record<
 
 export function AdminAdvanceDashboard() {
   const { user } = useStore();
-  const { approveAdvance: isAdmin } = usePermissions();
+  const { viewAdvanceAdmin, approveAdvance: isAdmin } = usePermissions();
 
   const availableCycles = useMemo(() => getAvailableOTCycles(), []);
   const [selectedCycleKey, setSelectedCycleKey] = useState<string>(() => {
@@ -105,6 +105,12 @@ export function AdminAdvanceDashboard() {
 
   // Load advance requests for current/selected cycle (26-25) via getDocs with limit(100)
   const fetchCycleRequests = async (isLoadMore = false) => {
+    if (!viewAdvanceAdmin) {
+      setRequests([]);
+      setLoading(false);
+      setLoadingMore(false);
+      return;
+    }
     if (isLoadMore) {
       setLoadingMore(true);
     } else {
@@ -165,7 +171,7 @@ export function AdminAdvanceDashboard() {
 
   useEffect(() => {
     fetchCycleRequests(false);
-  }, [selectedCycleKey]);
+  }, [selectedCycleKey, viewAdvanceAdmin]);
 
   // Filter requests by cycle period (26th prev month to 25th current month)
   const cycleRequests = useMemo(() => {
