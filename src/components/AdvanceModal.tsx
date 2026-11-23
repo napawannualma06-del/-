@@ -170,7 +170,12 @@ export function AdvanceModal({ isOpen, onClose, defaultTab = 'my' }: AdvanceModa
     setLoading(true);
     const q = isAdmin
       ? query(collection(db, 'advance_requests'), orderBy('createdAt', 'desc'), limit(100))
-      : query(collection(db, 'advance_requests'), where('employeeId', '==', user!.uid), limit(50));
+      : query(
+          collection(db, 'advance_requests'),
+          where('employeeId', '==', user!.uid),
+          orderBy('createdAt', 'desc'),
+          limit(50)
+        );
 
     const unsubscribe = onSnapshot(
       q,

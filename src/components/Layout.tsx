@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { useStore } from '../store/useStore';
+import { useStore, PIN_DISABLED_MESSAGE } from '../store/useStore';
 import { Logo } from './Logo';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ClockOutConfirmModal } from './ClockOutConfirmModal';
@@ -31,7 +31,6 @@ import {
   Bike,
   QrCode,
   Building2,
-  KeyRound,
   CalendarCheck,
   Users,
   User,
@@ -44,7 +43,6 @@ import { AdvanceModal } from './AdvanceModal';
 import { MessengerDirectoryModal } from './MessengerDirectoryModal';
 import { EmployeeQRModal } from './EmployeeQRModal';
 import { EmployeeShiftModal } from './EmployeeShiftModal';
-import { ChangePasswordModal } from './ChangePasswordModal';
 import { MobileBottomNav } from './MobileBottomNav';
 import { useInactivityTracker } from '../hooks/useInactivityTracker';
 import { InactivityWarningModal } from './InactivityWarningModal';
@@ -93,6 +91,14 @@ export function Layout() {
       window.removeEventListener('firestore-quota-cleared', handleQuotaClearedEvent);
     };
   }, []);
+
+  // บังคับออกจากระบบอัตโนมัติสำหรับผู้ที่เปิดเว็บค้างไว้ด้วย PIN
+  useEffect(() => {
+    if (!user) return;
+    if (user.authMethod === 'pin' || (user.authMethod !== 'google' && user.authMethod !== 'password')) {
+      logout(PIN_DISABLED_MESSAGE);
+    }
+  }, [user, logout]);
 
   // ออกจากระบบเองเมื่อไม่มีการใช้งาน 1 ชั่วโมง (สำหรับพนักงานที่เข้าด้วย Google แบบไม่ติ๊กเครื่องส่วนตัว หรือล็อกอิน Google ในหน้า /me)
   const lastSharedDeviceActivityRef = useRef<number>(Date.now());
@@ -146,7 +152,6 @@ export function Layout() {
   const [showEmployeeQRModal, setShowEmployeeQRModal] = useState(false);
   const [employeeQRDefaultTab, setEmployeeQRDefaultTab] = useState<'directory' | 'my_qr' | 'history'>('directory');
   const [selectedEmployeeQRId, setSelectedEmployeeQRId] = useState<string | undefined>(undefined);
-  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [pendingTechCount, setPendingTechCount] = useState(0);
   const [pendingProfileReqCount, setPendingProfileReqCount] = useState(0);
   const [pendingAccessReqCount, setPendingAccessReqCount] = useState(0);
@@ -807,33 +812,7 @@ export function Layout() {
 
                       <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-                      {/* 7. เปลี่ยนรหัสผ่าน / PIN */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowToolsDropdown(false);
-                          setShowChangePasswordModal(true);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 shrink-0">
-                            <KeyRound className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-amber-600 dark:group-hover:text-amber-400">
-                              เปลี่ยนรหัสผ่าน / PIN
-                            </span>
-                            <span className="text-[11px] text-slate-400 block truncate">
-                              ตั้งหรือเปลี่ยนรหัสผ่าน 4 หลัก
-                            </span>
-                          </div>
-                        </div>
-                      </button>
-
-                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-
-                      {/* 8. ออกจากระบบ */}
+                      {/* 7. ออกจากระบบ */}
                       <button
                         type="button"
                         onClick={() => {
@@ -1044,28 +1023,6 @@ export function Layout() {
                             </div>
                           </Link>
                         )}
-
-                        {/* 2. เปลี่ยนรหัสผ่าน / PIN */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowUserDropdown(false);
-                            setShowChangePasswordModal(true);
-                          }}
-                          className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
-                        >
-                          <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 shrink-0">
-                            <KeyRound className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-amber-600 dark:group-hover:text-amber-400">
-                              เปลี่ยนรหัสผ่าน / PIN
-                            </span>
-                            <span className="text-[11px] text-slate-400 block truncate">
-                              ตั้งหรือเปลี่ยนรหัสผ่าน 4 หลัก
-                            </span>
-                          </div>
-                        </button>
                       </div>
 
                       {/* 3. ออกจากระบบ (ล่างสุดสีแดง) */}
@@ -1350,16 +1307,9 @@ export function Layout() {
             }
           }}
           isOffWork={isOffWork}
-          onOpenChangePassword={() => setShowChangePasswordModal(true)}
           onLogout={logout}
         />
       )}
-
-      {/* Change Password / PIN Modal */}
-      <ChangePasswordModal
-        isOpen={showChangePasswordModal}
-        onClose={() => setShowChangePasswordModal(false)}
-      />
     </div>
   );
 }

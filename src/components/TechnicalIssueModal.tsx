@@ -112,7 +112,12 @@ export function TechnicalIssueModal({
 
     const q = viewAllTechnicalIssues
       ? query(collection(db, 'technical_issues'), orderBy('createdAt', 'desc'), limit(80))
-      : query(collection(db, 'technical_issues'), where('reporterId', '==', user!.uid), limit(50));
+      : query(
+          collection(db, 'technical_issues'),
+          where('reporterId', '==', user!.uid),
+          orderBy('createdAt', 'desc'),
+          limit(50)
+        );
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {

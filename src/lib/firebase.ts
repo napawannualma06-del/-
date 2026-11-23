@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -7,36 +7,6 @@ export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
-
-let anonymousAuthPromise: Promise<void> | null = null;
-export let isAnonymousAuthSupported = true;
-
-export function ensureFirebaseAnonymousAuth(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve();
-  if (auth.currentUser) return Promise.resolve();
-  if (anonymousAuthPromise) return anonymousAuthPromise;
-
-  anonymousAuthPromise = new Promise<void>((resolve) => {
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      unsub();
-      if (firebaseUser) {
-        resolve();
-        return;
-      }
-      try {
-        await signInAnonymously(auth);
-        isAnonymousAuthSupported = true;
-      } catch (err: any) {
-        // If Anonymous Auth is not enabled in Firebase Console, fall back gracefully without breaking PIN login
-        isAnonymousAuthSupported = false;
-        console.warn('[Firebase Auth] Anonymous sign-in not enabled or restricted, continuing with PIN session:', err?.code || err?.message);
-      }
-      resolve();
-    });
-  });
-
-  return anonymousAuthPromise;
-}
 
 // Messaging is optional and not supported in sandboxed iframes or certain mobile browsers.
 // We safely guard with isSupported() so it never throws "messaging/unsupported-browser".

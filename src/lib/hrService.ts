@@ -19,7 +19,6 @@ import {
   inMemoryPersistence,
   reauthenticateWithPopup,
   setPersistence,
-  signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -576,13 +575,6 @@ export async function lockHrAdminEmailSession(): Promise<void> {
     await signOut(auth);
   } catch (err) {
     console.warn('Error signing out HR admin email session:', err);
-  }
-
-  // คืนค่า anonymous auth ตามปกติของระบบ (ถ้าเปิดใช้งานไว้) โดยไม่กระทบระบบล็อกอิน PIN
-  try {
-    await signInAnonymously(auth);
-  } catch {
-    // ignore if anonymous auth is disabled
   }
 }
 
@@ -1646,22 +1638,15 @@ export async function signInEmployeeWithGoogle(
 }
 
 /**
- * ออกจากระบบ Google ของพนักงาน และกลับสู่ Anonymous Auth สำหรับการใช้งานระบบปกติ
+ * ออกจากระบบ Google ของพนักงาน (ไม่มีการกลับไปใช้ Anonymous Auth แล้ว)
  */
 export async function signOutEmployeeGoogleSession(): Promise<void> {
   try {
-    if (auth.currentUser && isEmployeeGoogleAuthUser(auth.currentUser)) {
+    if (auth.currentUser) {
       await signOut(auth);
     }
   } catch (e) {
-    console.warn('Sign out employee google session warning:', e);
-  }
-  try {
-    if (!auth.currentUser) {
-      await signInAnonymously(auth);
-    }
-  } catch (e) {
-    console.warn('Anonymous fallback warning:', e);
+    console.warn('Sign out Firebase auth session warning:', e);
   }
 }
 
@@ -2305,3 +2290,74 @@ export async function rejectAccessRequest(params: {
     window.dispatchEvent(new CustomEvent('role-access-requests-updated'));
   }
 }
+
+export const LEGACY_PIN_FIELDS = [
+  'pin',
+  'pinHash',
+  'pinSalt',
+  'hasPin',
+  'password',
+  'pinCode',
+  'passcode',
+  'passwordResetRequested',
+  'passwordResetRequestedAt',
+] as const;
+
+export interface PurgeLegacyPinResult {
+  totalUsersScanned: number;
+  updatedUsersCount: number;
+  totalFieldsRemoved: number;
+  removedFieldCounts: Record<string, number>;
+}
+
+/**
+ * ล้างฟิลด์ PIN เก่าทั้งหมดออกจากเอกสาร users ทุกคนด้วย writeBatch (เฉพาะแอดมินสูงสุด)
+ */
+export async function purgeLegacyPinFieldsFromUsers(): Promise<PurgeLegacyPinResult> {
+  const snap = await getDocs(collection(db, 'users'));
+  const totalUsersScanned = snap.size;
+  let updatedUsersCount = 0;
+  let totalFieldsRemoved = 0;
+  const removedFieldCounts: Record<string, number> = {};
+
+  const docsToUpdate: Array<{ ref: ReturnType<typeof doc>; payload: Record<string, any> }> = [];
+
+  snap.forEach((docSnap) => {
+    const data = docSnap.data() || {};
+    const payload: Record<string, any> = {};
+    let hasAnyLegacyField = false;
+
+    for (const field of LEGACY_PIN_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(data, field)) {
+        payload[field] = deleteField();
+        removedFieldCounts[field] = (removedFieldCounts[field] || 0) + 1;
+        totalFieldsRemoved++;
+        hasAnyLegacyField = true;
+      }
+    }
+
+    if (hasAnyLegacyField) {
+      docsToUpdate.push({ ref: docSnap.ref, payload });
+    }
+  });
+
+  // แบ่งเขียนด้วย writeBatch ทีละไม่เกิน 450 เอกสารตามข้อจำกัดของ Firestore
+  const CHUNK_SIZE = 450;
+  for (let i = 0; i < docsToUpdate.length; i += CHUNK_SIZE) {
+    const chunk = docsToUpdate.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach(({ ref, payload }) => {
+      batch.update(ref, payload);
+    });
+    await batch.commit();
+    updatedUsersCount += chunk.length;
+  }
+
+  return {
+    totalUsersScanned,
+    updatedUsersCount,
+    totalFieldsRemoved,
+    removedFieldCounts,
+  };
+}
+

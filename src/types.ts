@@ -24,7 +24,7 @@ export interface UserProfile {
   approvedBy?: string;
   passwordResetRequested?: boolean;
   passwordResetRequestedAt?: number;
-  authMethod?: 'google' | 'pin';
+  authMethod?: 'google' | 'pin' | 'password';
   systemRole?: SystemRole;
   isRoleOnlyUser?: boolean;
   photoURL?: string;

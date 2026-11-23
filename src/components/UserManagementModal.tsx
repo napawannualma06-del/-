@@ -12,7 +12,6 @@ import {
   CheckCircle2, 
   ShieldAlert,
   Calendar,
-  KeyRound,
   QrCode
 } from 'lucide-react';
 import { format } from 'date-fns';
@@ -20,7 +19,6 @@ import { th } from 'date-fns/locale';
 import { clsx } from 'clsx';
 import { useStore, UserProfile } from '../store/useStore';
 import { AnimalAvatar } from './AnimalAvatar';
-import { ChangePasswordModal } from './ChangePasswordModal';
 
 interface UserManagementModalProps {
   isOpen: boolean;
@@ -32,7 +30,6 @@ export function UserManagementModal({ isOpen, onClose }: UserManagementModalProp
   const [activeTab, setActiveTab] = useState<'pending' | 'approved'>('pending');
   const [searchTerm, setSearchTerm] = useState('');
   const [userToDelete, setUserToDelete] = useState<UserProfile | null>(null);
-  const [userToResetPassword, setUserToResetPassword] = useState<UserProfile | null>(null);
   const [loadingActionId, setLoadingActionId] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -345,22 +342,6 @@ export function UserManagementModal({ isOpen, onClose }: UserManagementModalProp
                       <div className="shrink-0 flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setUserToResetPassword(emp)}
-                          className={clsx(
-                            "px-2 py-1.5 rounded-lg border text-xs font-semibold transition flex items-center gap-1 cursor-pointer",
-                            emp.passwordResetRequested
-                              ? "border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 hover:bg-amber-100"
-                              : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-300"
-                          )}
-                          title={`ตั้งรหัสผ่าน / รีเซ็ต PIN ให้ ${emp.name}`}
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                          <span className="hidden sm:inline">
-                            {emp.passwordResetRequested ? 'รีเซ็ต PIN ด่วน' : 'รหัสผ่าน'}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => {
                             window.dispatchEvent(
                               new CustomEvent('open-employee-qr-modal', {
@@ -467,13 +448,6 @@ export function UserManagementModal({ isOpen, onClose }: UserManagementModalProp
           </div>
         </div>
       )}
-
-      {/* Change / Reset Password Modal for Admin */}
-      <ChangePasswordModal
-        isOpen={Boolean(userToResetPassword)}
-        onClose={() => setUserToResetPassword(null)}
-        targetUser={userToResetPassword}
-      />
     </div>
   );
 }

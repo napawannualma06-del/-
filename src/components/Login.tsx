@@ -1,75 +1,51 @@
 import React, { useState, useEffect } from 'react';
 import { useStore } from '../store/useStore';
 import { Logo } from './Logo';
-import { 
-  UserPlus, 
-  LogIn, 
-  KeyRound, 
-  UserCheck, 
-  // Building2
-  ChevronRight,
-  User,
+import {
+  LogIn,
+  KeyRound,
+  Mail,
   Sun,
   Moon,
-  Clock,
-  ShieldAlert,
-  CheckCircle2,
   ExternalLink,
-  AlertTriangle
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  Lock,
 } from 'lucide-react';
-import { clsx } from 'clsx';
-import { ForgotPasswordModal } from './ForgotPasswordModal';
-import { fetchHRProfiles } from '../lib/hrService';
 
 export function Login() {
-  const { 
+  const {
     loginWithGoogle,
-    loginWithUsername, 
-    fetchRegisteredUsers,
+    loginWithAdminPassword,
+    authNotice,
+    clearAuthNotice,
     isDarkMode,
-    toggleDarkMode
+    toggleDarkMode,
   } = useStore();
 
-  const [loading, setLoading] = useState(false);
+  const [adminLoading, setAdminLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [showForgotPasswordModal, setShowForgotPasswordModal] = useState(false);
 
   // Google Primary Login State
   const [isPersonalDevice, setIsPersonalDevice] = useState(false); // ค่าเริ่มต้น = ไม่ติ๊ก
-  const [showPinForm, setShowPinForm] = useState(false);
-  const [allowPinLogin, setAllowPinLogin] = useState(true); // ค่าเริ่มต้น = เปิด
 
-  // Login Form (ID/PIN ชั่วคราว)
-  const [loginUsername, setLoginUsername] = useState('');
-  const [loginPin, setLoginPin] = useState('');
+  // ทางเข้าแอดมินด้วยอีเมลและรหัสผ่าน (Firebase Auth)
+  const [showAdminForm, setShowAdminForm] = useState(false);
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
 
   useEffect(() => {
-    fetchRegisteredUsers();
-    let isCancelled = false;
-    fetchHRProfiles()
-      .then((docData) => {
-        if (!isCancelled) {
-          const allowed =
-            typeof docData.allowPinLogin === 'boolean' ? docData.allowPinLogin : true;
-          setAllowPinLogin(allowed);
-          if (!allowed) {
-            setShowPinForm(false);
-          }
-        }
-      })
-      .catch(() => {
-        // fallback allowPinLogin = true
-      });
-    return () => {
-      isCancelled = true;
-    };
-  }, [fetchRegisteredUsers]);
+    if (authNotice) {
+      setErrorMsg(authNotice);
+      clearAuthNotice();
+    }
+  }, [authNotice, clearAuthNotice]);
 
   const handleGoogleLogin = async () => {
     setErrorMsg(null);
-    setSuccessMsg(null);
     setGoogleLoading(true);
     try {
       const res = await loginWithGoogle(isPersonalDevice);
@@ -81,17 +57,19 @@ export function Login() {
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleAdminPasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setLoading(true);
+    setAdminLoading(true);
     try {
-      const res = await loginWithUsername(loginUsername, loginPin);
+      const res = await loginWithAdminPassword(adminEmail, adminPassword);
       if (!res.success) {
-        setErrorMsg(res.message || 'เข้าสู่ระบบไม่สำเร็จ');
+        setErrorMsg(res.message || 'เข้าสู่ระบบแอดมินไม่สำเร็จ');
+      } else {
+        setAdminPassword('');
       }
     } finally {
-      setLoading(false);
+      setAdminLoading(false);
     }
   };
 
@@ -102,7 +80,7 @@ export function Login() {
         <button
           type="button"
           onClick={toggleDarkMode}
-          className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-sm transition flex items-center gap-1.5 text-xs font-medium"
+          className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shadow-sm transition flex items-center gap-1.5 text-xs font-medium cursor-pointer"
           title={isDarkMode ? 'เปลี่ยนเป็นโหมดสว่าง' : 'เปลี่ยนเป็นโหมดมืด'}
           aria-label="Toggle Dark Mode"
         >
@@ -183,12 +161,6 @@ export function Login() {
             )
           )}
 
-          {successMsg && (
-            <div className="mb-4 p-3 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 rounded-xl text-emerald-700 dark:text-emerald-300 text-xs font-medium">
-              {successMsg}
-            </div>
-          )}
-
           {/* LOGIN FORM */}
           <div className="space-y-4">
             {/* ช่องติ๊ก "นี่คือมือถือ/เครื่องส่วนตัวของฉัน" เหนือปุ่มเข้าสู่ระบบด้วย Google */}
@@ -219,7 +191,7 @@ export function Login() {
             <button
               type="button"
               onClick={handleGoogleLogin}
-              disabled={googleLoading || loading}
+              disabled={googleLoading || adminLoading}
               className="w-full py-3.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold text-sm sm:text-base rounded-xl shadow-md shadow-indigo-200 dark:shadow-none transition disabled:opacity-50 flex items-center justify-center gap-2.5 cursor-pointer"
             >
               <span className="w-6 h-6 rounded-lg bg-white flex items-center justify-center shrink-0">
@@ -249,96 +221,82 @@ export function Login() {
               พนักงานใหม่: กดปุ่มเข้าสู่ระบบด้วย Google แล้วรอแอดมินอนุมัติ
             </div>
 
-            {/* ลิงก์เล็กด้านล่าง: เข้าด้วย ID/PIN (ชั่วคราว) - ซ่อนถ้าแอดมินปิด */}
-            {allowPinLogin && (
-              <div className="pt-1 text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPinForm((prev) => !prev);
-                    setErrorMsg(null);
-                  }}
-                  className="text-xs font-semibold text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 underline underline-offset-4 transition cursor-pointer"
-                >
-                  เข้าด้วย ID/PIN (ชั่วคราว)
-                </button>
-              </div>
-            )}
+            {/* ทางเข้าแอดมินหลักด้วยอีเมลและรหัสผ่าน (Firebase Auth) */}
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAdminForm((prev) => !prev);
+                  setErrorMsg(null);
+                }}
+                className="text-xs font-semibold text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 underline underline-offset-4 transition cursor-pointer inline-flex items-center gap-1"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>ทางเข้าแอดมินด้วยรหัสผ่าน</span>
+              </button>
+            </div>
 
-            {/* ฟอร์มเข้าด้วย ID/PIN เดิม */}
-            {allowPinLogin && showPinForm && (
+            {showAdminForm && (
               <form
-                onSubmit={handleLogin}
-                className="space-y-4 pt-3 border-t border-slate-200 dark:border-slate-800 animate-in fade-in duration-150"
+                onSubmit={handleAdminPasswordLogin}
+                autoComplete="off"
+                className="space-y-3.5 pt-3 border-t border-slate-200 dark:border-slate-800 animate-in fade-in duration-150"
               >
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-                    ชื่อผู้ใช้ / รหัสพนักงาน
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    อีเมลแอดมินหลัก
                   </label>
                   <div className="relative">
                     <input
-                      type="text"
+                      type="email"
                       required
-                      placeholder="เช่น emp01, somchai"
-                      value={loginUsername}
-                      onChange={(e) => setLoginUsername(e.target.value)}
+                      placeholder="admin@example.com"
+                      value={adminEmail}
+                      onChange={(e) => setAdminEmail(e.target.value)}
                       className="w-full pl-10 pr-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-800 transition placeholder:text-slate-400"
                     />
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-                    รหัสผ่าน หรือ PIN (ถ้ามีตั้งไว้)
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    รหัสผ่านแอดมิน
                   </label>
                   <div className="relative">
                     <input
-                      type="password"
-                      placeholder="หากไม่มี PIN เว้นว่างได้"
-                      value={loginPin}
-                      onChange={(e) => setLoginPin(e.target.value)}
-                      className="w-full pl-10 pr-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-800 transition placeholder:text-slate-400"
+                      type={showAdminPassword ? 'text' : 'password'}
+                      required
+                      placeholder="กรอกรหัสผ่านแอดมิน"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      className="w-full pl-10 pr-10 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white dark:focus:bg-slate-800 transition placeholder:text-slate-400"
                     />
-                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  </div>
-                  <div className="flex justify-end mt-1.5">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                     <button
                       type="button"
-                      onClick={() => {
-                        setShowForgotPasswordModal(true);
-                        setErrorMsg(null);
-                      }}
-                      className="text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold hover:underline transition cursor-pointer"
+                      onClick={() => setShowAdminPassword((v) => !v)}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
+                      tabIndex={-1}
                     >
-                      ลืมรหัสผ่าน / PIN?
+                      {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={loading}
-                  className="w-full mt-2 py-2.5 px-4 bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 active:scale-[0.99] text-white font-semibold text-sm rounded-xl transition disabled:opacity-50 flex items-center justify-center cursor-pointer"
+                  disabled={adminLoading || googleLoading}
+                  className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 active:scale-[0.99] text-white font-semibold text-sm rounded-xl transition disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <LogIn className="w-4 h-4 mr-2" />
-                  {loading ? 'กำลังตรวจสอบ...' : 'เข้าสู่ระบบด้วย ID/PIN'}
+                  <LogIn className="w-4 h-4" />
+                  <span>{adminLoading ? 'กำลังตรวจสอบ...' : 'เข้าสู่ระบบแอดมิน'}</span>
                 </button>
               </form>
             )}
           </div>
         </div>
       </div>
-
-      <ForgotPasswordModal
-        isOpen={showForgotPasswordModal}
-        onClose={() => setShowForgotPasswordModal(false)}
-        onSuccessReset={(u, p) => {
-          setLoginUsername(u);
-          setLoginPin(p);
-          setSuccessMsg('รีเซ็ตรหัสผ่านสำเร็จแล้ว! สามารถกดเข้าสู่ระบบได้ทันที');
-        }}
-      />
     </div>
   );
 }

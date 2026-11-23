@@ -41,6 +41,9 @@ import {
   lockHrAdminEmailSession,
   maskEmailForDisplay,
   PRIMARY_ADMIN_USER_ID,
+  purgeLegacyPinFieldsFromUsers,
+  PurgeLegacyPinResult,
+  LEGACY_PIN_FIELDS,
   rejectAccessRequest,
   repairLoginIndexFromEmployeeLogins,
   RepairLoginIndexResult,
@@ -111,7 +114,7 @@ export function formatRoleLabel(role: string): string {
 }
 
 export function RoleManagementPage() {
-  const { user, registeredUsers } = useStore();
+  const { user, registeredUsers, fetchRegisteredUsers } = useStore();
   const {
     loading: permissionsLoading,
     manageRoles: isSuperAdminAccess,
@@ -167,6 +170,11 @@ export function RoleManagementPage() {
   const [repairResult, setRepairResult] = useState<RepairLoginIndexResult | null>(null);
   const [selectedKeepByEmail, setSelectedKeepByEmail] = useState<Record<string, string>>({});
   const [resolvingDupEmail, setResolvingDupEmail] = useState<string | null>(null);
+
+  // Legacy PIN fields purge state (super admin only)
+  const [showPurgePinConfirm, setShowPurgePinConfirm] = useState<boolean>(false);
+  const [purgingLegacyPins, setPurgingLegacyPins] = useState<boolean>(false);
+  const [purgePinResult, setPurgePinResult] = useState<PurgeLegacyPinResult | null>(null);
 
   const loadAllData = useCallback(async () => {
     if (!isFirebaseSuperVerified) {
@@ -562,6 +570,29 @@ export function RoleManagementPage() {
     [hrProfilesMap, registeredUsers]
   );
 
+  const handlePurgeLegacyPins = async () => {
+    if (!isFirebaseSuperVerified || !isSuperAdminAccess) {
+      setErrorMsg('เฉพาะแอดมินสูงสุดเท่านั้นที่สามารถล้างข้อมูล PIN เก่าได้');
+      return;
+    }
+    setPurgingLegacyPins(true);
+    setShowPurgePinConfirm(false);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const result = await purgeLegacyPinFieldsFromUsers();
+      setPurgePinResult(result);
+      setSuccessMsg(
+        `ล้างข้อมูล PIN เก่าเสร็จสิ้น: ตรวจสอบ ${result.totalUsersScanned} บัญชี, อัปเดต ${result.updatedUsersCount} บัญชี, ลบฟิลด์ทั้งหมด ${result.totalFieldsRemoved} รายการ`
+      );
+      await fetchRegisteredUsers(true);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการล้างข้อมูล PIN เก่า');
+    } finally {
+      setPurgingLegacyPins(false);
+    }
+  };
+
   const handleRepairLoginIndex = async () => {
     if (!isFirebaseSuperVerified) {
       setErrorMsg('กรุณายืนยันตัวตนแอดมินสูงสุดก่อนซ่อมสมุดจับคู่');
@@ -915,12 +946,23 @@ export function RoleManagementPage() {
             <button
               type="button"
               onClick={handleRepairLoginIndex}
-              disabled={repairingIndex || loading}
+              disabled={repairingIndex || loading || purgingLegacyPins}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Wrench className={`w-3.5 h-3.5 ${repairingIndex ? 'animate-spin' : ''}`} />
               {repairingIndex ? 'กำลังซ่อมสมุดจับคู่...' : 'ซ่อมสมุดจับคู่'}
             </button>
+            {isSuperAdminAccess && (
+              <button
+                type="button"
+                onClick={() => setShowPurgePinConfirm((prev) => !prev)}
+                disabled={purgingLegacyPins || loading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {purgingLegacyPins ? 'กำลังล้างข้อมูล PIN เก่า...' : 'ล้างข้อมูล PIN เก่า'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleLockAdminSession(false)}
@@ -1010,6 +1052,91 @@ export function RoleManagementPage() {
         <div className="flex items-center gap-2.5 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-sm font-medium">
           <CheckCircle2 className="w-5 h-5 shrink-0" />
           <span>{successMsg}</span>
+        </div>
+      )}
+
+      {/* Confirmation Box for Purging Legacy PIN Fields (Super Admin Only) */}
+      {isSuperAdminAccess && showPurgePinConfirm && (
+        <div className="bg-rose-50/90 dark:bg-rose-950/30 rounded-2xl border border-rose-300 dark:border-rose-800 p-5 shadow-sm space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200">
+                ยืนยันการล้างข้อมูล PIN เก่าออกจาก users ทุกคน
+              </h3>
+              <p className="text-xs text-rose-800/90 dark:text-rose-300 leading-relaxed">
+                ระบบจะลบฟิลด์ต่อไปนี้ออกจากเอกสารในคอลเลกชัน <code className="font-mono font-bold">users</code> ทุกคนด้วย{' '}
+                <code className="font-mono font-bold">writeBatch</code>:{' '}
+                <span className="font-mono">{LEGACY_PIN_FIELDS.join(', ')}</span>
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowPurgePinConfirm(false)}
+              disabled={purgingLegacyPins}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="button"
+              onClick={handlePurgeLegacyPins}
+              disabled={purgingLegacyPins}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{purgingLegacyPins ? 'กำลังล้างข้อมูล...' : 'ยืนยันล้างข้อมูล PIN เก่า'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Summary Box for Legacy PIN Purge Result */}
+      {purgePinResult && (
+        <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-emerald-200 dark:border-emerald-900/70 p-5 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  สรุปผลการล้างข้อมูล PIN เก่า (users)
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  ลบฟิลด์ PIN/รหัสผ่านเก่าออกจากฐานข้อมูลด้วย writeBatch เรียบร้อยแล้ว
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center flex-wrap gap-2 text-xs font-semibold">
+              <span className="px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
+                ตรวจสอบ {purgePinResult.totalUsersScanned} บัญชี
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                อัปเดต {purgePinResult.updatedUsersCount} บัญชี
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                ลบฟิลด์รวม {purgePinResult.totalFieldsRemoved} รายการ
+              </span>
+            </div>
+          </div>
+
+          {Object.keys(purgePinResult.removedFieldCounts).length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-zinc-100 dark:border-zinc-800">
+              {Object.entries(purgePinResult.removedFieldCounts).map(([field, count]) => (
+                <span
+                  key={field}
+                  className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700"
+                >
+                  {field}: {count}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

@@ -14,7 +14,8 @@ import {
   limit,
   getCountFromServer,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, ensureFirebaseAnonymousAuth, isQuotaExceededError } from '../lib/firebase';
+import { onAuthStateChanged, User as FirebaseAuthUser } from 'firebase/auth';
+import { auth, db, handleFirestoreError, OperationType, isQuotaExceededError } from '../lib/firebase';
 import { UserProfile, Role, WorkStatus, AccountStatus, Case, Agent } from '../types';
 import { ANIMAL_LIST } from '../components/AnimalAvatar';
 import { clockOutEmployeeAndReturnCases, ShiftActionResult } from '../lib/shiftService';
@@ -24,11 +25,15 @@ import {
   fetchAccessRequestByEmail,
   fetchUserRoleByEmail,
   findEmployeeIdByGoogleEmail,
+  isHrAdminAuthUser,
   isHrAdminEmail,
   signInEmployeeWithGoogle,
+  signInHrAdminEmail,
   signOutEmployeeGoogleSession,
 } from '../lib/hrService';
 import { getCurrentPermissions } from '../lib/permissions';
+
+export const PIN_DISABLED_MESSAGE = 'ปิดการเข้าด้วย PIN แล้ว กรุณาเข้าด้วย Google';
 
 export type { Role, WorkStatus, AccountStatus, UserProfile };
 
@@ -154,6 +159,9 @@ function saveAgentsCache(agents: Agent[], deletedAgentNames: string[], timestamp
 interface AppState {
   user: UserProfile | null;
   loading: boolean;
+  authNotice: string | null;
+  clearAuthNotice: () => void;
+  setAuthNotice: (message: string | null) => void;
   registeredUsers: UserProfile[];
   userAvatars: Record<string, string>;
   isDarkMode: boolean;
@@ -192,12 +200,16 @@ interface AppState {
   loginWithGoogle: (
     isPersonalDevice: boolean
   ) => Promise<{ success: boolean; message?: string }>;
+  loginWithAdminPassword: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; message?: string }>;
   loginWithUsername: (username: string, pin?: string) => Promise<{ success: boolean; message?: string }>;
   registerEmployee: (name: string, username: string, pin?: string) => Promise<{ success: boolean; message?: string; pendingApproval?: boolean }>;
   approveUser: (uid: string) => Promise<{ success: boolean; message?: string }>;
   rejectUser: (uid: string) => Promise<{ success: boolean; message?: string }>;
   deleteUserAccount: (uid: string) => Promise<{ success: boolean; message?: string }>;
-  setUserDirectly: (user: UserProfile) => Promise<void>;
+  setUserDirectly: (user: UserProfile) => Promise<{ success: boolean; message?: string }>;
   clockIn: () => Promise<void>;
   clockOut: () => Promise<ShiftActionResult>;
   updateAvatar: (emoji: string) => Promise<{ success: boolean; message?: string }>;
@@ -213,7 +225,7 @@ interface AppState {
     newPin: string
   ) => Promise<{ success: boolean; message?: string }>;
   requestAdminPasswordReset: (username: string) => Promise<{ success: boolean; message?: string }>;
-  logout: () => Promise<void>;
+  logout: (notice?: string | null) => Promise<void>;
 }
 
 const getInitialDarkMode = (): boolean => {
@@ -433,6 +445,9 @@ export const useStore = create<AppState>((set, get) => {
   return {
     user: null,
     loading: true,
+    authNotice: null,
+    clearAuthNotice: () => set({ authNotice: null }),
+    setAuthNotice: (message: string | null) => set({ authNotice: message }),
     registeredUsers: initialUsersState.users,
     userAvatars: initialUsersState.avatars,
     isDarkMode: getInitialDarkMode(),
@@ -942,15 +957,48 @@ export const useStore = create<AppState>((set, get) => {
         }
       } catch {}
 
-      await ensureFirebaseAnonymousAuth();
+      // รอให้ Firebase Auth โหลดสถานะผู้ใช้ปัจจุบันให้พร้อม (เลิกใช้ signInAnonymously แล้ว)
+      const currentFbUser = await new Promise<FirebaseAuthUser | null>((resolve) => {
+        const unsub = onAuthStateChanged(auth, (fbUser) => {
+          unsub();
+          resolve(fbUser);
+        });
+      });
 
       try {
         const saved = localStorage.getItem(USER_STORAGE_KEY);
+        const loginMode = localStorage.getItem('thaiplus_login_mode');
         if (saved) {
           const parsed = JSON.parse(saved) as UserProfile;
+          // บังคับออกจากระบบทันทีหากค้างเซสชัน PIN หรือเซสชันเดิมที่ไม่ได้เข้าด้วย Google/Password
+          if (
+            loginMode === 'pin' ||
+            parsed?.authMethod === 'pin' ||
+            (parsed?.uid && parsed?.authMethod !== 'google' && parsed?.authMethod !== 'password')
+          ) {
+            localStorage.removeItem(USER_STORAGE_KEY);
+            localStorage.removeItem('thaiplus_login_mode');
+            sessionStorage.removeItem('thaiplus_shared_device_session');
+            await signOutEmployeeGoogleSession();
+            set({ user: null, loading: false, authNotice: PIN_DISABLED_MESSAGE });
+            return;
+          }
+
           if (parsed && parsed.uid && parsed.name) {
+            // ตรวจสอบว่า Firebase Auth session ยังอยู่จริง (ไม่ให้เปิด listener โดยไม่มี auth)
+            if (!currentFbUser || currentFbUser.isAnonymous) {
+              localStorage.removeItem(USER_STORAGE_KEY);
+              localStorage.removeItem('thaiplus_login_mode');
+              sessionStorage.removeItem('thaiplus_shared_device_session');
+              if (currentFbUser?.isAnonymous) {
+                await signOutEmployeeGoogleSession();
+              }
+              set({ user: null, loading: false });
+              return;
+            }
+
             const clean = sanitizeUserProfile(parsed, parsed.uid);
-            set({ user: clean, loading: false });
+            set({ user: clean, loading: false, authNotice: null });
             get().startRealtimeListeners();
             return;
           }
@@ -959,6 +1007,9 @@ export const useStore = create<AppState>((set, get) => {
         console.error('Failed to parse saved user', e);
       }
 
+      if (currentFbUser?.isAnonymous) {
+        await signOutEmployeeGoogleSession();
+      }
       set({ user: null, loading: false });
     },
 
@@ -1325,266 +1376,125 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    // Item 1: Browser-based PIN verification via Web Crypto (SHA-256 + salt) with automatic migration.
-    // Never bypasses PIN check on connection failure.
-    loginWithUsername: async (username: string, pin?: string) => {
-      const cleanUsername = username.trim().toLowerCase();
-      const inputPin = (pin || '').trim();
-      if (!cleanUsername) {
-        return { success: false, message: 'กรุณากรอกชื่อผู้ใช้' };
+    loginWithAdminPassword: async (email: string, password: string) => {
+      const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail || !password) {
+        return { success: false, message: 'กรุณากรอกอีเมลแอดมินและรหัสผ่านให้ครบถ้วน' };
       }
 
-      await signOutEmployeeGoogleSession();
-      await ensureFirebaseAnonymousAuth();
-      localStorage.setItem('thaiplus_login_mode', 'pin');
-      sessionStorage.removeItem('thaiplus_shared_device_session');
-
-      // Super Admin "gametpl"
-      if (cleanUsername === 'gametpl') {
-        if (inputPin !== 'gametpl') {
-          return {
-            success: false,
-            message: 'รหัสผ่านสำหรับบัญชีผู้ดูแลระบบ (gametpl) ไม่ถูกต้อง',
-          };
-        }
-
-        const adminUid = 'admin_gametpl';
-        const now = Date.now();
-        const pinSalt = generatePinSalt();
-        const pinHash = await computePinHash('gametpl', pinSalt);
-        const adminProfile: Record<string, any> = {
-          uid: adminUid,
-          username: 'gametpl',
-          name: 'คุณเกม',
-          role: 'admin',
-          pin: '',
-          pinHash,
-          pinSalt,
-          hasPin: true,
-          workStatus: 'working',
-          lastActiveAt: now,
-          lastActionAt: now,
-          clockedInAt: now,
-          autoClockOutReason: '',
-          avatarEmoji: getDeterministicAnimalEmoji('gametpl'),
-          createdAt: now,
-          accountStatus: 'approved',
-        };
-
-        try {
-          const existingSnap = await getDoc(doc(db, 'users', adminUid));
-          if (existingSnap.exists()) {
-            const existingData = existingSnap.data();
-            adminProfile.avatarEmoji = existingData.avatarEmoji || adminProfile.avatarEmoji;
-            adminProfile.createdAt = existingData.createdAt || now;
-          }
-          await setDoc(doc(db, 'users', adminUid), adminProfile, { merge: true });
-        } catch (err: any) {
-          console.warn('Sync admin_gametpl to Firestore failed (proceeding locally):', err?.code || err);
-        }
-
-        const sanitizedAdmin: UserProfile = {
-          ...sanitizeUserProfile(adminProfile, adminUid),
-          authMethod: 'pin',
-        };
-        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(sanitizedAdmin));
-        set({ user: sanitizedAdmin });
-        get().startRealtimeListeners();
-        return { success: true };
-      }
-
-      // Standard Employee / Admin Login: Read user doc directly from Firestore
       try {
-        let foundDocId: string | null = null;
-        let foundData: Record<string, any> | null = null;
-
-        const directId = `emp_${cleanUsername}`;
-        const directSnap = await getDoc(doc(db, 'users', directId));
-        if (directSnap.exists()) {
-          foundDocId = directSnap.id;
-          foundData = directSnap.data();
-        } else {
-          const q = query(collection(db, 'users'), where('username', '==', cleanUsername));
-          const qSnap = await getDocs(q);
-          if (!qSnap.empty) {
-            foundDocId = qSnap.docs[0].id;
-            foundData = qSnap.docs[0].data();
-          }
-        }
-
-        if (!foundDocId || !foundData) {
+        const fbUser = await signInHrAdminEmail(cleanEmail, password);
+        if (!isHrAdminAuthUser(fbUser)) {
+          await signOutEmployeeGoogleSession();
           return {
             success: false,
-            message: 'ไม่พบชื่อผู้ใช้นี้ในระบบ กรุณาลงทะเบียนพนักงานใหม่ก่อนเข้าใช้งาน',
+            message: 'บัญชีนี้ไม่มีสิทธิ์เข้าสู่ระบบในฐานะแอดมินหลัก',
           };
         }
 
-        // Strict PIN check via Web Crypto (SHA-256 + salt) or legacy plaintext PIN with automatic migration
-        const hasHashedPin =
-          typeof foundData.pinHash === 'string' &&
-          foundData.pinHash.length > 0 &&
-          typeof foundData.pinSalt === 'string' &&
-          foundData.pinSalt.length > 0;
-        const legacyPin = typeof foundData.pin === 'string' ? foundData.pin : '';
-
-        let needsMigration = false;
-        let migratedHash = '';
-        let migratedSalt = '';
-
-        if (hasHashedPin) {
-          const isValid = await verifyPinBrowser(inputPin, foundData.pinHash, foundData.pinSalt);
-          if (!isValid) {
-            return {
-              success: false,
-              message: 'รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง',
-            };
-          }
-          if (legacyPin) {
-            needsMigration = true;
-            migratedHash = foundData.pinHash;
-            migratedSalt = foundData.pinSalt;
-          }
-        } else if (legacyPin) {
-          if (legacyPin !== inputPin) {
-            return {
-              success: false,
-              message: 'รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง',
-            };
-          }
-          // Automatically migrate legacy plaintext PIN to SHA-256 + salt
-          migratedSalt = generatePinSalt();
-          migratedHash = await computePinHash(legacyPin, migratedSalt);
-          needsMigration = true;
-        }
-
-        if (foundData.accountStatus === 'pending') {
-          return {
-            success: false,
-            message: 'บัญชีของคุณอยู่ระหว่างรอแอดมินอนุมัติ กรุณาแจ้งผู้ดูแลระบบเพื่อเปิดใช้งาน',
-          };
-        }
-
-        if (foundData.accountStatus === 'rejected') {
-          return {
-            success: false,
-            message: 'บัญชีของคุณไม่ได้รับการอนุมัติให้เข้าใช้งาน กรุณาติดต่อผู้ดูแลระบบ',
-          };
-        }
-
+        const adminRef = doc(db, 'users', PRIMARY_ADMIN_USER_ID);
+        const adminSnap = await getDoc(adminRef);
         const now = Date.now();
-        const assignedEmoji = foundData.avatarEmoji || getDeterministicAnimalEmoji(cleanUsername || foundDocId);
-        const isNapawanAdmin =
-          cleanUsername === 'napawan' ||
-          (foundData.name && String(foundData.name).toLowerCase().includes('napawan'));
-        const resolvedRole: Role = isNapawanAdmin ? 'admin' : (foundData.role || 'employee');
 
-        const updates: Record<string, any> = {
-          role: resolvedRole,
-          workStatus: 'working',
-          lastActiveAt: now,
-          lastActionAt: now,
-          clockedInAt: now,
-          autoClockOutReason: '',
-          avatarEmoji: assignedEmoji,
-        };
+        if (adminSnap.exists()) {
+          const foundData = adminSnap.data();
+          const cleanUsername = String(foundData.username || 'gametpl').trim().toLowerCase();
+          const assignedEmoji =
+            foundData.avatarEmoji ||
+            getDeterministicAnimalEmoji(cleanUsername || PRIMARY_ADMIN_USER_ID);
+          const resolvedRole: Role = foundData.role || 'admin';
+          const resolvedName =
+            foundData.name === 'คุณเกม' || !foundData.name
+              ? 'Game'
+              : String(foundData.name);
 
-        if (needsMigration) {
-          updates.pinHash = migratedHash;
-          updates.pinSalt = migratedSalt;
-          updates.hasPin = true;
-          updates.pin = '';
-        } else if (hasHashedPin) {
-          updates.hasPin = true;
-        } else {
-          updates.hasPin = false;
-        }
+          const updates: Record<string, any> = {
+            workStatus: 'working',
+            lastActiveAt: now,
+            lastActionAt: now,
+            clockedInAt: now,
+            autoClockOutReason: '',
+            avatarEmoji: assignedEmoji,
+          };
 
-        await updateDoc(doc(db, 'users', foundDocId), updates);
+          try {
+            await updateDoc(adminRef, updates);
+          } catch (err) {
+            console.warn('Update primary admin workStatus after password login warning:', err);
+          }
 
-        const loggedInUser: UserProfile = {
-          ...sanitizeUserProfile(
+          const loggedInAdmin = sanitizeUserProfile(
             {
               ...foundData,
               ...updates,
+              uid: PRIMARY_ADMIN_USER_ID,
+              username: foundData.username || 'gametpl',
+              name: resolvedName,
+              role: resolvedRole,
+              avatarEmoji: assignedEmoji,
+              email: cleanEmail,
+              authMethod: 'password',
+              systemRole: 'super',
+              isRoleOnlyUser: false,
             },
-            foundDocId
-          ),
-          authMethod: 'pin',
-        };
-        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(loggedInUser));
-        set({ user: loggedInUser });
-        get().startRealtimeListeners();
-        return { success: true };
-      } catch (error: any) {
-        console.error('Login error code:', error?.code, 'details:', error);
-        const isQuota = isQuotaExceededError(error);
-
-        // Fallback for current employees when Database quota is exceeded or connection fails:
-        // Automatically log them in with their cached/profile data so they can work!
-        if (isQuota || error?.code === 'unavailable' || error?.message?.includes('failed to fetch')) {
-          console.warn('[Offline Auth] Firestore unavailable, logging in employee locally:', cleanUsername);
-          const cachedList = get().registeredUsers.length > 0 ? get().registeredUsers : getInitialCachedUsers().users;
-          const matched = cachedList.find(
-            (u) =>
-              u.username?.toLowerCase() === cleanUsername ||
-              u.uid?.toLowerCase() === `emp_${cleanUsername}` ||
-              u.uid?.toLowerCase() === cleanUsername ||
-              u.name?.toLowerCase() === cleanUsername
+            PRIMARY_ADMIN_USER_ID
           );
 
-          const now = Date.now();
-          const isNapawanAdmin =
-            cleanUsername === 'napawan' || (matched?.name && matched.name.toLowerCase().includes('napawan'));
-          const resolvedRole: Role = isNapawanAdmin ? 'admin' : (matched?.role || 'employee');
-
-          const fallbackUser: UserProfile = matched
-            ? {
-                ...matched,
-                role: resolvedRole,
-                authMethod: 'pin',
-                workStatus: 'working',
-                lastActiveAt: now,
-                lastActionAt: now,
-                clockedInAt: now,
-              }
-            : {
-                uid: `emp_${cleanUsername}`,
-                username: cleanUsername,
-                name: cleanUsername === '11' ? 'พนักงาน 11' : `พนักงาน ${cleanUsername}`,
-                role: resolvedRole,
-                authMethod: 'pin',
-                avatarEmoji: getDeterministicAnimalEmoji(cleanUsername),
-                workStatus: 'working',
-                lastActiveAt: now,
-                lastActionAt: now,
-                clockedInAt: now,
-                accountStatus: 'approved',
-                createdAt: now,
-              };
-
-          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(fallbackUser));
-          const updatedUsers = [...cachedList.filter((u) => u.uid !== fallbackUser.uid), fallbackUser];
-          try {
-            localStorage.setItem(USERS_CACHE_KEY, JSON.stringify(updatedUsers));
-          } catch {}
-
-          set({ user: fallbackUser, registeredUsers: updatedUsers });
+          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(loggedInAdmin));
+          localStorage.setItem('thaiplus_login_mode', 'admin_password');
+          sessionStorage.removeItem('thaiplus_shared_device_session');
+          set({ user: loggedInAdmin, authNotice: null });
           get().startRealtimeListeners();
           return { success: true };
         }
 
-        const isPermissionDenied =
-          error?.code === 'permission-denied' ||
-          error?.message?.includes('permission-denied') ||
-          error?.message?.includes('Missing or insufficient permissions');
-        return {
-          success: false,
-          isQuota,
-          message: isPermissionDenied
-            ? 'บันทึกข้อมูลไม่ได้ (สิทธิ์ฐานข้อมูล)'
-            : 'ไม่สามารถเชื่อมต่อระบบฐานข้อมูลได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง',
+        const primaryAdminUser: UserProfile = {
+          uid: PRIMARY_ADMIN_USER_ID,
+          username: 'gametpl',
+          name: 'Game',
+          email: cleanEmail,
+          role: 'admin',
+          systemRole: 'super',
+          isRoleOnlyUser: false,
+          avatarEmoji: getDeterministicAnimalEmoji('gametpl'),
+          workStatus: 'working',
+          lastActiveAt: now,
+          lastActionAt: now,
+          clockedInAt: now,
+          accountStatus: 'approved',
+          createdAt: now,
+          authMethod: 'password',
         };
+
+        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(primaryAdminUser));
+        localStorage.setItem('thaiplus_login_mode', 'admin_password');
+        sessionStorage.removeItem('thaiplus_shared_device_session');
+        set({ user: primaryAdminUser, authNotice: null });
+        get().startRealtimeListeners();
+        return { success: true };
+      } catch (err: any) {
+        const code = err?.code || '';
+        if (
+          code === 'auth/invalid-credential' ||
+          code === 'auth/wrong-password' ||
+          code === 'auth/user-not-found' ||
+          code === 'auth/invalid-email'
+        ) {
+          return { success: false, message: 'อีเมลหรือรหัสผ่านแอดมินไม่ถูกต้อง' };
+        }
+        if (code === 'auth/too-many-requests') {
+          return { success: false, message: 'มีการลองผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่' };
+        }
+        return { success: false, message: 'ไม่สามารถเข้าสู่ระบบแอดมินได้ กรุณาลองใหม่อีกครั้ง' };
       }
+    },
+
+    // ปิดการเข้าสู่ระบบด้วย ID/PIN ถาวร (ห้ามอ่านหรือเขียนฐานข้อมูล)
+    loginWithUsername: async (_username: string, _pin?: string) => {
+      return {
+        success: false,
+        message: PIN_DISABLED_MESSAGE,
+      };
     },
 
     // Item 2: PIN registration disabled — new employees register via Google Login
@@ -1649,57 +1559,12 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    setUserDirectly: async (selectedUser: UserProfile) => {
-      if (selectedUser.username?.toLowerCase() === 'gametpl' || selectedUser.uid === 'admin_gametpl') {
-        return;
-      }
-      if (selectedUser.accountStatus === 'pending' || selectedUser.accountStatus === 'rejected') {
-        return;
-      }
-
-      await signOutEmployeeGoogleSession();
-      await ensureFirebaseAnonymousAuth();
-      localStorage.setItem('thaiplus_login_mode', 'pin');
-      sessionStorage.removeItem('thaiplus_shared_device_session');
-
-      const assignedEmoji =
-        selectedUser.avatarEmoji || getDeterministicAnimalEmoji(selectedUser.username || selectedUser.uid);
-      const now = Date.now();
-      const updatedUser: UserProfile = {
-        ...sanitizeUserProfile(
-          {
-            ...selectedUser,
-            workStatus: 'working',
-            lastActiveAt: now,
-            lastActionAt: now,
-            clockedInAt: now,
-            autoClockOutReason: '',
-            avatarEmoji: assignedEmoji,
-          },
-          selectedUser.uid
-        ),
-        authMethod: 'pin',
+    // ปิดการเลือกผู้ใช้ตรง (PIN/Quick Login) ถาวร ห้ามเขียนฐานข้อมูล
+    setUserDirectly: async (_selectedUser: UserProfile) => {
+      return {
+        success: false,
+        message: PIN_DISABLED_MESSAGE,
       };
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedUser));
-      set({ user: updatedUser });
-      get().startRealtimeListeners();
-
-      try {
-        await setDoc(
-          doc(db, 'users', selectedUser.uid),
-          {
-            workStatus: 'working',
-            lastActiveAt: now,
-            lastActionAt: now,
-            clockedInAt: now,
-            autoClockOutReason: '',
-            avatarEmoji: assignedEmoji,
-          },
-          { merge: true }
-        );
-      } catch (e) {
-        console.warn('Could not sync direct user select to Firestore:', e);
-      }
     },
 
     clockIn: async () => {
@@ -1791,161 +1656,43 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    // Item 3: Browser-based PIN change / Admin reset / PIN removal using Web Crypto (SHA-256 + salt)
+    // ปิดระบบเปลี่ยนรหัส PIN / ลืมรหัส PIN ถาวร (ห้ามอ่านหรือเขียนฐานข้อมูล)
     changeUserPassword: async (
-      targetUid: string,
-      newPin: string,
-      currentPin?: string,
-      isAdminOverride?: boolean
+      _targetUid: string,
+      _newPin: string,
+      _currentPin?: string,
+      _isAdminOverride?: boolean
     ) => {
-      const cleanNewPin = newPin.trim();
-      const inputCurrentPin = (currentPin || '').trim();
-      const currentUser = get().user;
-
-      if (!targetUid) {
-        return { success: false, message: 'ไม่พบรหัสพนักงานที่ต้องการเปลี่ยนรหัสผ่าน' };
-      }
-
-      if (targetUid === 'admin_gametpl' && currentUser?.uid !== 'admin_gametpl') {
-        return { success: false, message: 'ไม่สามารถเปลี่ยนรหัสผ่านของบัญชี Super Admin หลักได้' };
-      }
-
-      try {
-        const userRef = doc(db, 'users', targetUid);
-        const snap = await getDoc(userRef);
-        if (!snap.exists()) {
-          return { success: false, message: 'ไม่พบข้อมูลผู้ใช้งานในระบบ' };
-        }
-
-        const data = snap.data();
-
-        // Verify current PIN if not admin override
-        if (!isAdminOverride) {
-          const hasHashedPin =
-            typeof data.pinHash === 'string' &&
-            data.pinHash.length > 0 &&
-            typeof data.pinSalt === 'string' &&
-            data.pinSalt.length > 0;
-          const legacyPin = typeof data.pin === 'string' ? data.pin : '';
-
-          if (hasHashedPin) {
-            const isValid = await verifyPinBrowser(inputCurrentPin, data.pinHash, data.pinSalt);
-            if (!isValid) {
-              return {
-                success: false,
-                message: 'รหัสผ่าน/PIN เดิมไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง',
-              };
-            }
-          } else if (legacyPin) {
-            if (legacyPin !== inputCurrentPin) {
-              return {
-                success: false,
-                message: 'รหัสผ่าน/PIN เดิมไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง',
-              };
-            }
-          }
-        }
-
-        const updates: Record<string, any> = {
-          pin: '',
-          passwordResetRequested: false,
-        };
-
-        if (cleanNewPin) {
-          const pinSalt = generatePinSalt();
-          const pinHash = await computePinHash(cleanNewPin, pinSalt);
-          updates.pinHash = pinHash;
-          updates.pinSalt = pinSalt;
-          updates.hasPin = true;
-        } else {
-          updates.pinHash = '';
-          updates.pinSalt = '';
-          updates.hasPin = false;
-        }
-
-        await updateDoc(userRef, updates);
-
-        if (currentUser && currentUser.uid === targetUid) {
-          const updatedSelf: UserProfile = {
-            ...currentUser,
-            hasPin: Boolean(cleanNewPin),
-            passwordResetRequested: false,
-          };
-          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedSelf));
-          set({ user: updatedSelf });
-        }
-
-        return {
-          success: true,
-          message: cleanNewPin
-            ? 'เปลี่ยนรหัสผ่าน/PIN สำเร็จเรียบร้อยแล้ว'
-            : 'ยกเลิกการตั้งรหัสผ่าน/PIN เรียบร้อยแล้ว',
-        };
-      } catch (error) {
-        console.error('Error changing password in browser:', error);
-        return {
-          success: false,
-          message: 'เกิดข้อผิดพลาดในการเปลี่ยนรหัสผ่าน กรุณาลองใหม่อีกครั้ง',
-        };
-      }
+      return {
+        success: false,
+        message: PIN_DISABLED_MESSAGE,
+      };
     },
 
     resetPasswordWithIdentity: async () => {
       return {
         success: false,
-        message: 'ระบบรีเซ็ตรหัสผ่านด้วยตนเองถูกปิดใช้งานเพื่อความปลอดภัย กรุณาส่งคำขอให้แอดมินรีเซ็ตรหัสผ่านให้แทน',
+        message: PIN_DISABLED_MESSAGE,
       };
     },
 
-    requestAdminPasswordReset: async (username: string) => {
-      const cleanUsername = username.trim().toLowerCase();
-      if (!cleanUsername) {
-        return { success: false, message: 'กรุณาระบุรหัสพนักงาน / Username ของคุณ' };
-      }
-      if (cleanUsername === 'gametpl') {
-        return { success: false, message: 'บัญชี Super Admin ไม่สามารถส่งคำขอรีเซ็ตผ่านช่องทางนี้ได้' };
-      }
-
-      try {
-        let foundId: string | null = null;
-        const directId = `emp_${cleanUsername}`;
-        const directSnap = await getDoc(doc(db, 'users', directId));
-        if (directSnap.exists()) {
-          foundId = directSnap.id;
-        } else {
-          const q = query(collection(db, 'users'), where('username', '==', cleanUsername));
-          const snap = await getDocs(q);
-          if (!snap.empty) {
-            foundId = snap.docs[0].id;
-          }
-        }
-
-        if (!foundId) {
-          return { success: false, message: 'ไม่พบรหัสพนักงาน / Username นี้ในระบบ' };
-        }
-
-        await updateDoc(doc(db, 'users', foundId), {
-          passwordResetRequested: true,
-          passwordResetRequestedAt: Date.now(),
-        });
-
-        return {
-          success: true,
-          message: 'ส่งคำขอรีเซ็ตรหัสผ่านไปยังแอดมินเรียบร้อยแล้ว กรุณาแจ้งแอดมินเพื่อตั้งรหัสใหม่ให้คุณ',
-        };
-      } catch (error) {
-        console.error('Error requesting admin password reset:', error);
-        return { success: false, message: 'ไม่สามารถส่งคำขอได้ในขณะนี้ กรุณาติดต่อแอดมินโดยตรง' };
-      }
+    requestAdminPasswordReset: async (_username: string) => {
+      return {
+        success: false,
+        message: PIN_DISABLED_MESSAGE,
+      };
     },
 
-    logout: async () => {
+    logout: async (notice?: string | null) => {
       get().stopRealtimeListeners();
       localStorage.removeItem(USER_STORAGE_KEY);
       localStorage.removeItem('thaiplus_login_mode');
       sessionStorage.removeItem('thaiplus_shared_device_session');
       await signOutEmployeeGoogleSession();
-      set({ user: null });
+      set({
+        user: null,
+        authNotice: typeof notice === 'string' ? notice : null,
+      });
     },
   };
 });

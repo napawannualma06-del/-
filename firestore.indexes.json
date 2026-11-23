@@ -17,6 +17,14 @@
       ]
     },
     {
+      "collectionGroup": "technical_issues",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "reporterId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "overtime_requests",
       "queryScope": "COLLECTION",
       "fields": [
