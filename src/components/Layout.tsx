@@ -1,11 +1,9 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { lazy, Suspense, useEffect, useState, useRef } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import { useStore, PIN_DISABLED_MESSAGE } from '../store/useStore';
 import { Logo } from './Logo';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ClockOutConfirmModal } from './ClockOutConfirmModal';
-import { AvatarSelectorModal } from './AvatarSelectorModal';
-import { TechnicalIssueModal } from './TechnicalIssueModal';
 import { NotificationCenter, TechNotificationItem } from './NotificationCenter';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -37,12 +35,6 @@ import {
   Shield
 } from 'lucide-react';
 import { clsx } from 'clsx';
-import { RefinanceGuideModal } from './RefinanceGuideModal';
-import { OvertimeModal } from './OvertimeModal';
-import { AdvanceModal } from './AdvanceModal';
-import { MessengerDirectoryModal } from './MessengerDirectoryModal';
-import { EmployeeQRModal } from './EmployeeQRModal';
-import { EmployeeShiftModal } from './EmployeeShiftModal';
 import { MobileBottomNav } from './MobileBottomNav';
 import { useInactivityTracker } from '../hooks/useInactivityTracker';
 import { InactivityWarningModal } from './InactivityWarningModal';
@@ -53,7 +45,43 @@ import {
   SYSTEM_ROLE_LABELS,
 } from '../lib/hrService';
 import { usePermissions } from '../lib/permissions';
-import { getRoleBadgeStyle } from './RoleManagementPage';
+import { getRoleBadgeStyle } from '../lib/roleStyles';
+
+const AvatarSelectorModal = lazy(() =>
+  import('./AvatarSelectorModal').then((m) => ({ default: m.AvatarSelectorModal }))
+);
+const TechnicalIssueModal = lazy(() =>
+  import('./TechnicalIssueModal').then((m) => ({ default: m.TechnicalIssueModal }))
+);
+const RefinanceGuideModal = lazy(() =>
+  import('./RefinanceGuideModal').then((m) => ({ default: m.RefinanceGuideModal }))
+);
+const OvertimeModal = lazy(() =>
+  import('./OvertimeModal').then((m) => ({ default: m.OvertimeModal }))
+);
+const AdvanceModal = lazy(() =>
+  import('./AdvanceModal').then((m) => ({ default: m.AdvanceModal }))
+);
+const MessengerDirectoryModal = lazy(() =>
+  import('./MessengerDirectoryModal').then((m) => ({ default: m.MessengerDirectoryModal }))
+);
+const EmployeeQRModal = lazy(() =>
+  import('./EmployeeQRModal').then((m) => ({ default: m.EmployeeQRModal }))
+);
+const EmployeeShiftModal = lazy(() =>
+  import('./EmployeeShiftModal').then((m) => ({ default: m.EmployeeShiftModal }))
+);
+
+function ModalLoadingFallback() {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-[1px]">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-3.5 shadow-xl flex items-center gap-3 text-slate-600 dark:text-slate-300">
+        <div className="animate-spin rounded-full h-5 w-5 border-2 border-indigo-600 border-t-transparent" />
+        <span className="text-sm font-medium">กำลังโหลด...</span>
+      </div>
+    </div>
+  );
+}
 
 interface TechStatusToast {
   id: string;
@@ -1068,11 +1096,13 @@ export function Layout() {
       </main>
 
       {/* Avatar Customization Modal */}
-      {user && (
-        <AvatarSelectorModal
-          isOpen={showAvatarModal}
-          onClose={() => setShowAvatarModal(false)}
-        />
+      {user && showAvatarModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <AvatarSelectorModal
+            isOpen={showAvatarModal}
+            onClose={() => setShowAvatarModal(false)}
+          />
+        </Suspense>
       )}
 
       {/* Clock Out Confirmation Modal */}
@@ -1102,66 +1132,86 @@ export function Layout() {
       />
 
       {/* Technical Issues Modal */}
-      {user && (
-        <TechnicalIssueModal
-          isOpen={showTechModal}
-          onClose={() => {
-            setShowTechModal(false);
-            setHighlightTechIssueId(undefined);
-          }}
-          highlightIssueId={highlightTechIssueId}
-        />
+      {user && showTechModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <TechnicalIssueModal
+            isOpen={showTechModal}
+            onClose={() => {
+              setShowTechModal(false);
+              setHighlightTechIssueId(undefined);
+            }}
+            highlightIssueId={highlightTechIssueId}
+          />
+        </Suspense>
       )}
 
       {/* Refinance Rates & Installment Guide Modal */}
-      <RefinanceGuideModal
-        isOpen={showRefinanceModal}
-        onClose={() => setShowRefinanceModal(false)}
-        initialModel={refinanceModalModel}
-      />
+      {showRefinanceModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <RefinanceGuideModal
+            isOpen={showRefinanceModal}
+            onClose={() => setShowRefinanceModal(false)}
+            initialModel={refinanceModalModel}
+          />
+        </Suspense>
+      )}
 
       {/* Messenger Directory Modal (Thunder Cloud 98 couriers) */}
-      <MessengerDirectoryModal
-        isOpen={showMessengerModal}
-        onClose={() => setShowMessengerModal(false)}
-        initialProvince={messengerInitialProvince}
-      />
+      {showMessengerModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <MessengerDirectoryModal
+            isOpen={showMessengerModal}
+            onClose={() => setShowMessengerModal(false)}
+            initialProvince={messengerInitialProvince}
+          />
+        </Suspense>
+      )}
 
       {/* Overtime Request & Approval Modal */}
-      {user && (
-        <OvertimeModal
-          isOpen={showOTModal}
-          onClose={() => setShowOTModal(false)}
-          defaultTab={otDefaultTab}
-        />
+      {user && showOTModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <OvertimeModal
+            isOpen={showOTModal}
+            onClose={() => setShowOTModal(false)}
+            defaultTab={otDefaultTab}
+          />
+        </Suspense>
       )}
 
       {/* Advance Request & Approval Modal (with slip attachment) */}
-      {user && (
-        <AdvanceModal
-          isOpen={showAdvanceModal}
-          onClose={() => setShowAdvanceModal(false)}
-          defaultTab={advanceDefaultTab}
-        />
+      {user && showAdvanceModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <AdvanceModal
+            isOpen={showAdvanceModal}
+            onClose={() => setShowAdvanceModal(false)}
+            defaultTab={advanceDefaultTab}
+          />
+        </Suspense>
       )}
 
       {/* Employee QR Code & Peer Repayment Modal */}
-      <EmployeeQRModal
-        isOpen={showEmployeeQRModal}
-        onClose={() => {
-          setShowEmployeeQRModal(false);
-          setSelectedEmployeeQRId(undefined);
-        }}
-        initialEmployeeId={selectedEmployeeQRId}
-        initialTab={employeeQRDefaultTab}
-      />
+      {showEmployeeQRModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <EmployeeQRModal
+            isOpen={showEmployeeQRModal}
+            onClose={() => {
+              setShowEmployeeQRModal(false);
+              setSelectedEmployeeQRId(undefined);
+            }}
+            initialEmployeeId={selectedEmployeeQRId}
+            initialTab={employeeQRDefaultTab}
+          />
+        </Suspense>
+      )}
 
       {/* Employee Shift Schedule Modal */}
-      {user && (
-        <EmployeeShiftModal
-          isOpen={showShiftModal}
-          onClose={() => setShowShiftModal(false)}
-        />
+      {user && showShiftModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <EmployeeShiftModal
+            isOpen={showShiftModal}
+            onClose={() => setShowShiftModal(false)}
+          />
+        </Suspense>
       )}
 
       {/* Floating Status Notification for Employee */}

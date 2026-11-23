@@ -34,7 +34,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import { format } from 'date-fns';
 import { clsx } from 'clsx';
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { auth, db } from '../lib/firebase';
 import { useStore } from '../store/useStore';
 import { usePermissions } from '../lib/permissions';
@@ -92,6 +92,18 @@ import {
   downloadSingle50TawiPdf,
   isValidThaiCitizenId,
 } from './TaxCertificate50TawiDocument';
+
+const TOOL_LOAD_ERROR_MESSAGE = 'โหลดเครื่องมือไม่สำเร็จ กรุณาลองใหม่';
+
+async function loadExcelJS(): Promise<typeof ExcelJS> {
+  try {
+    const mod = await import('exceljs');
+    return (mod.default || mod) as typeof ExcelJS;
+  } catch (err) {
+    console.error('Failed to load exceljs:', err);
+    throw new Error(TOOL_LOAD_ERROR_MESSAGE);
+  }
+}
 
 interface EmployeeRowComputedData {
   privateData: HRPrivateData;
@@ -562,7 +574,10 @@ export function AdminPayrollDashboard() {
         if (!isCancelled) {
           setStatusNotice({
             type: 'error',
-            message: 'เกิดข้อผิดพลาดในการสร้างไฟล์ PDF กรุณาลองใหม่อีกครั้ง',
+            message:
+              err instanceof Error && err.message === TOOL_LOAD_ERROR_MESSAGE
+                ? TOOL_LOAD_ERROR_MESSAGE
+                : 'เกิดข้อผิดพลาดในการสร้างไฟล์ PDF กรุณาลองใหม่อีกครั้ง',
           });
         }
       } finally {
@@ -604,7 +619,10 @@ export function AdminPayrollDashboard() {
         if (!isCancelled) {
           setStatusNotice({
             type: 'error',
-            message: 'เกิดข้อผิดพลาดในการสร้างไฟล์ PDF รวมทั้งรอบ กรุณาลองใหม่อีกครั้ง',
+            message:
+              err instanceof Error && err.message === TOOL_LOAD_ERROR_MESSAGE
+                ? TOOL_LOAD_ERROR_MESSAGE
+                : 'เกิดข้อผิดพลาดในการสร้างไฟล์ PDF รวมทั้งรอบ กรุณาลองใหม่อีกครั้ง',
           });
         }
       } finally {
@@ -3957,7 +3975,11 @@ function PayslipPreviewModal({
       await downloadSinglePayslipPdf(docRef.current, fullName, slip.cycleKey);
     } catch (err) {
       console.error('Error downloading PDF from preview modal:', err);
-      setPdfError('ไม่สามารถสร้างไฟล์ PDF ได้ กรุณาลองใหม่อีกครั้ง');
+      setPdfError(
+        err instanceof Error && err.message === TOOL_LOAD_ERROR_MESSAGE
+          ? TOOL_LOAD_ERROR_MESSAGE
+          : 'ไม่สามารถสร้างไฟล์ PDF ได้ กรุณาลองใหม่อีกครั้ง'
+      );
     } finally {
       setDownloading(false);
     }
@@ -4143,6 +4165,7 @@ function PayrollCycleSummaryReportSection({
   const [localReloadCount, setLocalReloadCount] = useState<number>(0);
   const [cycleSlips, setCycleSlips] = useState<PayrollSlip[]>([]);
   const [showDownloadWarningModal, setShowDownloadWarningModal] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // ดึง payroll_slips ด้วย where('cycleKey', '==', selectedCycleKey) ครั้งเดียว ห้ามดึงทั้ง collection
   // และต้องยืนยันตัวตนด้วยอีเมลแอดมินแล้วเท่านั้น (isHrUnlocked === true)
@@ -4478,6 +4501,17 @@ function PayrollCycleSummaryReportSection({
 
   // สร้างและดาวน์โหลดไฟล์ Excel (.xlsx จริง ด้วย ExcelJS พร้อมจัดรูปแบบสวยงาม)
   const executeExportExcel = async () => {
+    setExportError(null);
+    let ExcelJSMod: typeof ExcelJS;
+    try {
+      ExcelJSMod = await loadExcelJS();
+    } catch {
+      setShowDownloadWarningModal(false);
+      setExportError(TOOL_LOAD_ERROR_MESSAGE);
+      return;
+    }
+
+    try {
     const companyName = (settings.companyName || 'Thunder Cloud').trim();
     const monthYearThai = getCycleThaiMonthYearText(selectedCycleKey);
     const periodRangeThai = getCycleThaiPeriodRangeText(selectedCycleKey);
@@ -4509,7 +4543,7 @@ function PayrollCycleSummaryReportSection({
     const numericStartColNum = 4; // คอลัมน์ "เงินเดือน/ค่าจ้าง"
     const numericEndColNum = netPayColNum; // ถึงคอลัมน์ "ยอดจ่ายพนักงาน"
 
-    const workbook = new ExcelJS.Workbook();
+    const workbook = new ExcelJSMod.Workbook();
     const ws = workbook.addWorksheet('สรุปเงินเดือน', {
       views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }],
       pageSetup: {
@@ -4762,6 +4796,11 @@ function PayrollCycleSummaryReportSection({
     URL.revokeObjectURL(url);
 
     setShowDownloadWarningModal(false);
+    } catch (err) {
+      console.error('Error exporting cycle summary Excel:', err);
+      setShowDownloadWarningModal(false);
+      setExportError(TOOL_LOAD_ERROR_MESSAGE);
+    }
   };
 
   const handleClickDownloadExcel = () => {
@@ -4825,6 +4864,22 @@ function PayrollCycleSummaryReportSection({
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>{exportError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="p-1 rounded-lg hover:bg-rose-200/50 dark:hover:bg-rose-900/50 transition cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Yellow Warning Box: Missing Employees without Confirmed Slip */}
       {!loading && !loadError && missingEmployeesList.length > 0 && (
@@ -5480,7 +5535,10 @@ function TaxCertificate50TawiSection({
         console.error('Error generating single 50 Tawi PDF:', err);
         setNotice({
           type: 'error',
-          message: 'สร้างไฟล์ PDF 50 ทวิ ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+          message:
+            err instanceof Error && err.message === TOOL_LOAD_ERROR_MESSAGE
+              ? TOOL_LOAD_ERROR_MESSAGE
+              : 'สร้างไฟล์ PDF 50 ทวิ ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
         });
       } finally {
         if (!isCancelled) {
@@ -5514,7 +5572,10 @@ function TaxCertificate50TawiSection({
         console.error('Error generating batch 50 Tawi PDF:', err);
         setNotice({
           type: 'error',
-          message: 'สร้างไฟล์ PDF 50 ทวิ ทั้งหมดไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+          message:
+            err instanceof Error && err.message === TOOL_LOAD_ERROR_MESSAGE
+              ? TOOL_LOAD_ERROR_MESSAGE
+              : 'สร้างไฟล์ PDF 50 ทวิ ทั้งหมดไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
         });
       } finally {
         if (!isCancelled) {
@@ -6382,6 +6443,7 @@ function PayrollAnnualSummaryReportSection({
 
   const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [localReloadCount, setLocalReloadCount] = useState<number>(0);
 
   const [loadedRecords, setLoadedRecords] = useState<AnnualEmployeeLoadedRecord[]>([]);
@@ -6813,6 +6875,17 @@ function PayrollAnnualSummaryReportSection({
   const handleDownloadAnnualExcel = async () => {
     if (computedRows.length === 0) return;
 
+    setExportError(null);
+    let ExcelJSMod: typeof ExcelJS;
+    try {
+      ExcelJSMod = await loadExcelJS();
+    } catch {
+      setExportError(TOOL_LOAD_ERROR_MESSAGE);
+      return;
+    }
+
+    try {
+
     const yearBE = selectedYear + 543;
     const toMonthShort = THAI_SHORT_MONTHS[selectedToMonth - 1] || '';
     const toMonthFull = THAI_FULL_MONTHS[selectedToMonth - 1] || '';
@@ -7084,7 +7157,7 @@ function PayrollAnnualSummaryReportSection({
     });
 
     const totalCols = cols.length;
-    const workbook = new ExcelJS.Workbook();
+    const workbook = new ExcelJSMod.Workbook();
     // freeze ที่คอลัมน์ชื่อ (xSplit: 2) + แถวหัวตาราง (ySplit: 5), A4 แนวนอน fitToWidth 1
     const ws = workbook.addWorksheet('สรุปรายปี', {
       views: [{ state: 'frozen', xSplit: 2, ySplit: 5 }],
@@ -7393,6 +7466,10 @@ function PayrollAnnualSummaryReportSection({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Error exporting annual summary Excel:', err);
+      setExportError(TOOL_LOAD_ERROR_MESSAGE);
+    }
   };
 
   const yearBE = selectedYear + 543;
@@ -7473,6 +7550,22 @@ function PayrollAnnualSummaryReportSection({
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>{exportError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExportError(null)}
+            className="p-1 rounded-lg hover:bg-rose-200/50 dark:hover:bg-rose-900/50 transition cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* ข้อความเทาเล็กๆ ด้านบนตารางเมื่อเลือกเดือนก่อนหน้าเดือนล่าสุดที่มีสลิป */}
       {!loading && !loadError && isSelectedBeforeLatestConfirmedMonth && (

@@ -12,6 +12,21 @@ interface State {
   error: Error | null;
 }
 
+function isChunkLoadError(error: Error | null): boolean {
+  if (!error) return false;
+  const name = (error.name || '').toLowerCase();
+  const msg = (error.message || '').toLowerCase();
+  return (
+    name.includes('chunkloaderror') ||
+    msg.includes('failed to fetch dynamically imported module') ||
+    msg.includes('importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('loading chunk') ||
+    msg.includes('loading css chunk') ||
+    msg.includes('failed to load module script')
+  );
+}
+
 export class ErrorBoundary extends Component<Props, State> {
   constructor(props: Props) {
     super(props);
@@ -45,6 +60,32 @@ export class ErrorBoundary extends Component<Props, State> {
         );
       }
 
+      if (isChunkLoadError(this.state.error)) {
+        return (
+          <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8 flex items-center justify-center">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xl text-center">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center mb-4">
+                <RefreshCw className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">
+                ไม่สามารถโหลดหน้านี้ได้
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mb-6 leading-relaxed">
+                ระบบอาจเพิ่งอัปเดตเวอร์ชันใหม่ หรือการเชื่อมต่ออินเทอร์เน็ตขัดข้อง กรุณากดโหลดหน้าใหม่เพื่อใช้งานต่อ
+              </p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>โหลดหน้าใหม่</span>
+              </button>
+            </div>
+          </div>
+        );
+      }
+
       return (
         <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-8 flex items-center justify-center">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xl text-center">
@@ -63,7 +104,7 @@ export class ErrorBoundary extends Component<Props, State> {
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>รีโหลดหน้าเว็บใหม่</span>
+              <span>โหลดหน้าใหม่</span>
             </button>
           </div>
         </div>

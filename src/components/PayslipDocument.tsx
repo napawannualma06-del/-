@@ -1,7 +1,20 @@
 import React from 'react';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
 import { PayrollSlip, PayrollSlipItem } from '../types';
+
+const TOOL_LOAD_ERROR_MESSAGE = 'โหลดเครื่องมือไม่สำเร็จ กรุณาลองใหม่';
+
+async function loadPdfTools() {
+  try {
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+      import('html2canvas'),
+      import('jspdf'),
+    ]);
+    return { html2canvas, jsPDF };
+  } catch (err) {
+    console.error('Failed to load PDF tools:', err);
+    throw new Error(TOOL_LOAD_ERROR_MESSAGE);
+  }
+}
 
 const THAI_SHORT_MONTHS = [
   'ม.ค.',
@@ -1086,7 +1099,10 @@ PayslipDocument.displayName = 'PayslipDocument';
  * แปลง DOM Element ของ PayslipDocument เป็น Canvas ความละเอียดสูง
  * พร้อมป้องกันปัญหาสี oklch ของ Tailwind v4 และรอฟอนต์ภาษาไทยให้พร้อมก่อนเรนเดอร์
  */
-async function renderPayslipElementToCanvas(element: HTMLElement): Promise<HTMLCanvasElement> {
+async function renderPayslipElementToCanvas(
+  element: HTMLElement,
+  html2canvasFn?: (element: HTMLElement, options?: Record<string, unknown>) => Promise<HTMLCanvasElement>
+): Promise<HTMLCanvasElement> {
   if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
     try {
       await (document as any).fonts.ready;
@@ -1115,14 +1131,16 @@ async function renderPayslipElementToCanvas(element: HTMLElement): Promise<HTMLC
     })
   );
 
-  return html2canvas(element, {
+  const renderCanvas = html2canvasFn ?? (await loadPdfTools()).html2canvas;
+
+  return renderCanvas(element, {
     scale: 2.5,
     useCORS: true,
     backgroundColor: '#ffffff',
     logging: false,
     width: 1122,
     windowWidth: 1200,
-    onclone: (clonedDoc) => {
+    onclone: (clonedDoc: Document) => {
       // แปลงฟังก์ชันสี oklch/oklab/color-mix ใน style tags ของ Tailwind v4 เพื่อไม่ให้ html2canvas error
       const styleTags = clonedDoc.querySelectorAll('style');
       styleTags.forEach((styleEl) => {
@@ -1146,7 +1164,8 @@ export async function downloadSinglePayslipPdf(
   fullName: string,
   cycleKey: string
 ): Promise<void> {
-  const canvas = await renderPayslipElementToCanvas(element);
+  const { html2canvas, jsPDF } = await loadPdfTools();
+  const canvas = await renderPayslipElementToCanvas(element, html2canvas);
   const imgData = canvas.toDataURL('image/png');
 
   const pdf = new jsPDF({
@@ -1173,6 +1192,7 @@ export async function downloadBatchPayslipsPdf(
 ): Promise<void> {
   if (elements.length === 0) return;
 
+  const { html2canvas, jsPDF } = await loadPdfTools();
   const pdf = new jsPDF({
     orientation: 'landscape',
     unit: 'mm',
@@ -1186,7 +1206,7 @@ export async function downloadBatchPayslipsPdf(
     if (i > 0) {
       pdf.addPage('a4', 'landscape');
     }
-    const canvas = await renderPayslipElementToCanvas(elements[i]);
+    const canvas = await renderPayslipElementToCanvas(elements[i], html2canvas);
     const imgData = canvas.toDataURL('image/png');
     pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, pageHeight, undefined, 'FAST');
   }

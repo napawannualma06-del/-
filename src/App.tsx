@@ -3,18 +3,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useStore } from './store/useStore';
 import { Login } from './components/Login';
 import { Queue } from './components/Queue';
-import { AdminDashboard } from './components/AdminDashboard';
-import { AgentManagement } from './components/AgentManagement';
-import { HRPage } from './components/HRPage';
-import { MyProfilePage } from './components/MyProfilePage';
-import { RoleManagementPage } from './components/RoleManagementPage';
 import { Layout } from './components/Layout';
 import { ErrorBoundary } from './components/ErrorBoundary';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AgentManagement = lazy(() =>
+  import('./components/AgentManagement').then((m) => ({ default: m.AgentManagement }))
+);
+const HRPage = lazy(() =>
+  import('./components/HRPage').then((m) => ({ default: m.HRPage }))
+);
+const MyProfilePage = lazy(() =>
+  import('./components/MyProfilePage').then((m) => ({ default: m.MyProfilePage }))
+);
+const RoleManagementPage = lazy(() =>
+  import('./components/RoleManagementPage').then((m) => ({ default: m.RoleManagementPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[50vh] flex flex-col items-center justify-center gap-3 text-slate-500 dark:text-slate-400">
+      <div className="animate-spin rounded-full h-8 w-8 border-2 border-indigo-600 border-t-transparent" />
+      <span className="text-sm font-medium">กำลังโหลด...</span>
+    </div>
+  );
+}
 
 export default function App() {
   const { initAuth, user, loading } = useStore();
@@ -39,11 +59,46 @@ export default function App() {
           
           <Route element={user ? <Layout /> : <Navigate to="/login" />}>
             <Route path="/" element={<Queue />} />
-            <Route path="/agents" element={<AgentManagement />} />
-            <Route path="/admin" element={<AdminDashboard />} />
-            <Route path="/hr" element={<HRPage />} />
-            <Route path="/me" element={<MyProfilePage />} />
-            <Route path="/roles" element={<RoleManagementPage />} />
+            <Route
+              path="/agents"
+              element={
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <AgentManagement />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/admin"
+              element={
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <AdminDashboard />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/hr"
+              element={
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <HRPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/me"
+              element={
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <MyProfilePage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/roles"
+              element={
+                <Suspense fallback={<RouteLoadingFallback />}>
+                  <RoleManagementPage />
+                </Suspense>
+              }
+            />
           </Route>
         </Routes>
       </HashRouter>

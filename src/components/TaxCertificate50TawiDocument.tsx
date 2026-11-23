@@ -1,6 +1,19 @@
 import React from 'react';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
+
+const TOOL_LOAD_ERROR_MESSAGE = 'โหลดเครื่องมือไม่สำเร็จ กรุณาลองใหม่';
+
+async function loadPdfTools() {
+  try {
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+      import('html2canvas'),
+      import('jspdf'),
+    ]);
+    return { html2canvas, jsPDF };
+  } catch (err) {
+    console.error('Failed to load PDF tools:', err);
+    throw new Error(TOOL_LOAD_ERROR_MESSAGE);
+  }
+}
 
 export interface TaxCertificate50TawiData {
   seqNo: number | string;
@@ -794,6 +807,7 @@ export async function downloadSingle50TawiPdf(
   yearBE: number,
   nameOnDoc: string
 ): Promise<void> {
+  const { html2canvas, jsPDF } = await loadPdfTools();
   const canvas = await html2canvas(element, {
     scale: 2,
     useCORS: true,
@@ -823,6 +837,7 @@ export async function downloadBatch50TawiPdf(
   yearBE: number
 ): Promise<void> {
   if (elements.length === 0) return;
+  const { html2canvas, jsPDF } = await loadPdfTools();
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
