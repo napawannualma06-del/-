@@ -330,6 +330,19 @@ export function Queue() {
     setCurrentPage(1);
   }, [activeFilter, selectedEmployeeFilter, searchQuery]);
 
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+
+  // เลื่อนแท็บที่เลือกให้อยู่ในหน้าจอบนมือถือเสมอ
+  useEffect(() => {
+    if (activeTabRef.current) {
+      activeTabRef.current.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [activeFilter]);
+
   const [showAddForm, setShowAddForm] = useState(false);
   const [showAgentManagerModal, setShowAgentManagerModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1328,135 +1341,147 @@ export function Queue() {
       {/* Filter Tabs & Search Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 bg-white dark:bg-slate-900 p-2.5 sm:p-3 rounded-2xl border border-slate-200/80 dark:border-slate-800">
         {/* Filter Pills - Smooth horizontal scroll on mobile/iPad */}
-        <div className="flex items-center flex-nowrap overflow-x-auto no-scrollbar gap-1.5 min-w-0 py-0.5">
-          <button
-            type="button"
-            onClick={() => setActiveFilter('all')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer tabular-nums",
-              activeFilter === 'all'
-                ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            ทั้งหมด ({allActiveCount})
-          </button>
+        <div className="relative min-w-0 flex-1">
+          <div className="flex items-center flex-nowrap overflow-x-auto no-scrollbar gap-1.5 min-w-0 py-0.5 scroll-smooth">
+            <button
+              ref={activeFilter === 'all' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('all')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer tabular-nums",
+                activeFilter === 'all'
+                  ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              ทั้งหมด ({allActiveCount})
+            </button>
 
-          {/* เคสใหม่ */}
-          <button
-            type="button"
-            onClick={() => setActiveFilter('pending')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
-              activeFilter === 'pending' || activeFilter === 'new'
-                ? "bg-indigo-600 text-white font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            <span>เคสใหม่</span>
-            {newCount > 0 && (
-              <span className={clsx(
-                "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
-                activeFilter === 'pending' || activeFilter === 'new' ? "bg-white text-indigo-700" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"
-              )}>
-                {newCount}
-              </span>
-            )}
-          </button>
+            {/* เคสใหม่ */}
+            <button
+              ref={activeFilter === 'pending' || activeFilter === 'new' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('pending')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
+                activeFilter === 'pending' || activeFilter === 'new'
+                  ? "bg-indigo-600 text-white font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              <span>เคสใหม่</span>
+              {newCount > 0 && (
+                <span className={clsx(
+                  "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                  activeFilter === 'pending' || activeFilter === 'new' ? "bg-white text-indigo-700" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"
+                )}>
+                  {newCount}
+                </span>
+              )}
+            </button>
 
-          {/* เคสกำลังทำ */}
-          <button
-            type="button"
-            onClick={() => setActiveFilter('in_progress')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
-              activeFilter === 'in_progress'
-                ? "bg-amber-500 text-white font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            <span>กำลังทำ</span>
-            {inProgressCount > 0 && (
-              <span className={clsx(
-                "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
-                activeFilter === 'in_progress' ? "bg-white text-amber-800" : "bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300"
-              )}>
-                {inProgressCount}
-              </span>
-            )}
-          </button>
+            {/* เคสกำลังทำ */}
+            <button
+              ref={activeFilter === 'in_progress' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('in_progress')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
+                activeFilter === 'in_progress'
+                  ? "bg-amber-500 text-white font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              <span>กำลังทำ</span>
+              {inProgressCount > 0 && (
+                <span className={clsx(
+                  "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                  activeFilter === 'in_progress' ? "bg-white text-amber-800" : "bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300"
+                )}>
+                  {inProgressCount}
+                </span>
+              )}
+            </button>
 
-          {/* เคสค้าง */}
-          <button
-            type="button"
-            onClick={() => setActiveFilter('stuck')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
-              activeFilter === 'stuck' || activeFilter === 'remarks'
-                ? "bg-amber-600 text-white font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            <span>เคสค้าง</span>
-            {stuckCount > 0 && (
-              <span className={clsx(
-                "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
-                activeFilter === 'stuck' || activeFilter === 'remarks' ? "bg-white text-amber-800" : "bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300"
-              )}>
-                {stuckCount}
-              </span>
-            )}
-          </button>
+            {/* เคสค้าง */}
+            <button
+              ref={activeFilter === 'stuck' || activeFilter === 'remarks' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('stuck')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
+                activeFilter === 'stuck' || activeFilter === 'remarks'
+                  ? "bg-amber-600 text-white font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              <span>เคสค้าง</span>
+              {stuckCount > 0 && (
+                <span className={clsx(
+                  "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                  activeFilter === 'stuck' || activeFilter === 'remarks' ? "bg-white text-amber-800" : "bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300"
+                )}>
+                  {stuckCount}
+                </span>
+              )}
+            </button>
 
-          {/* เคสของฉัน */}
-          <button
-            type="button"
-            onClick={() => setActiveFilter('mine')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
-              activeFilter === 'mine'
-                ? "bg-indigo-600 text-white font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            <span>ของฉัน</span>
-            {myCount > 0 && (
-              <span className={clsx(
-                "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
-                activeFilter === 'mine' ? "bg-white text-indigo-700" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"
-              )}>
-                {myCount}
-              </span>
-            )}
-          </button>
+            {/* เคสของฉัน */}
+            <button
+              ref={activeFilter === 'mine' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('mine')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center gap-1.5 cursor-pointer tabular-nums",
+                activeFilter === 'mine'
+                  ? "bg-indigo-600 text-white font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              <span>ของฉัน</span>
+              {myCount > 0 && (
+                <span className={clsx(
+                  "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                  activeFilter === 'mine' ? "bg-white text-indigo-700" : "bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300"
+                )}>
+                  {myCount}
+                </span>
+              )}
+            </button>
 
-          {/* จบเคสแล้ว */}
-          <button
-            type="button"
-            onClick={() => setActiveFilter('closed')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center cursor-pointer tabular-nums",
-              activeFilter === 'closed'
-                ? "bg-emerald-600 text-white font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            จบแล้ว ({totalCaseCounts.closed > 0 ? totalCaseCounts.closed : closedCount})
-          </button>
+            {/* จบเคสแล้ว */}
+            <button
+              ref={activeFilter === 'closed' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('closed')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center cursor-pointer tabular-nums",
+                activeFilter === 'closed'
+                  ? "bg-emerald-600 text-white font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              จบแล้ว ({totalCaseCounts.closed > 0 ? totalCaseCounts.closed : closedCount})
+            </button>
 
-          {/* ยกเลิกเคส */}
-          <button
-            type="button"
-            onClick={() => setActiveFilter('cancelled')}
-            className={clsx(
-              "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center cursor-pointer tabular-nums",
-              activeFilter === 'cancelled'
-                ? "bg-rose-600 text-white font-bold shadow-2xs"
-                : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-            )}
-          >
-            ยกเลิก ({totalCaseCounts.cancelled > 0 ? totalCaseCounts.cancelled : cancelledCount})
-          </button>
+            {/* ยกเลิกเคส */}
+            <button
+              ref={activeFilter === 'cancelled' ? activeTabRef : undefined}
+              type="button"
+              onClick={() => setActiveFilter('cancelled')}
+              className={clsx(
+                "px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition flex items-center cursor-pointer tabular-nums",
+                activeFilter === 'cancelled'
+                  ? "bg-rose-600 text-white font-bold shadow-2xs"
+                  : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              )}
+            >
+              ยกเลิก ({totalCaseCounts.cancelled > 0 ? totalCaseCounts.cancelled : cancelledCount})
+            </button>
+          </div>
+
+          {/* Subtle fade shadow on right edge to indicate scrollability on mobile */}
+          <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-white dark:from-slate-900 to-transparent lg:hidden" />
         </div>
 
         {/* Right Side: Search Box + 3-Day Check */}
@@ -1507,25 +1532,25 @@ export function Queue() {
         </div>
       </div>
 
-      {/* Active Employee Filter Banner */}
+      {/* Active Employee Filter Banner - Prominent & Sticky under tabs */}
       {selectedEmployeeFilter && (
-        <div className="flex items-center justify-between px-3.5 py-2.5 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/80 rounded-xl text-xs text-indigo-900 dark:text-indigo-200 shadow-2xs">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-700 dark:text-slate-300">กำลังแสดงเฉพาะเคสของ:</span>
-            <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700 shadow-2xs">
+        <div className="sticky top-14 sm:top-16 z-20 -mt-1 flex items-center justify-between px-3.5 sm:px-4 py-2.5 bg-indigo-600 dark:bg-indigo-700 text-white rounded-xl text-xs shadow-md border border-indigo-700 dark:border-indigo-500 animate-in fade-in slide-in-from-top-1">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span className="font-medium text-indigo-100 shrink-0">กำลังแสดงเฉพาะเคสของ:</span>
+            <span className="px-2.5 py-0.5 rounded-lg bg-white text-indigo-900 font-extrabold shadow-xs truncate max-w-[180px] sm:max-w-none">
               {selectedEmployeeFilter}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] text-indigo-200 shrink-0">
               (พบ {filteredCases.length} เคส)
             </span>
           </div>
           <button
             type="button"
             onClick={() => setSelectedEmployeeFilter(null)}
-            className="flex items-center gap-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:text-indigo-950 dark:hover:text-white px-2 py-1 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer transition"
+            className="flex items-center gap-1 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 dark:bg-indigo-800 dark:hover:bg-indigo-900 px-2.5 py-1.5 rounded-lg cursor-pointer transition shadow-2xs shrink-0 active:scale-95"
           >
             <X className="w-3.5 h-3.5" />
-            ล้างตัวกรอง
+            <span>ล้างตัวกรอง</span>
           </button>
         </div>
       )}
@@ -2583,10 +2608,10 @@ const RowCaseItem: React.FC<CaseCardProps> = ({
             <button
               type="button"
               onClick={onDelete}
-              className="p-1 text-slate-300 hover:text-rose-600 dark:text-slate-600 dark:hover:text-rose-400 rounded transition cursor-pointer"
+              className="w-10 h-10 min-w-[40px] min-h-[40px] flex items-center justify-center p-2 rounded-xl text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer ml-1"
               title={isCustomTask ? "ลบงานนี้" : "ลบเคสนี้"}
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -2678,19 +2703,21 @@ const CompactCaseCard: React.FC<CaseCardProps> = ({
             </button>
           </div>
 
-          <div 
-            className="flex items-center text-[11px] text-slate-400 dark:text-slate-500 gap-1 font-mono shrink-0 whitespace-nowrap tabular-nums"
-            title={format(data.createdAt, 'd MMMM yyyy HH:mm:ss น.', { locale: th })}
-          >
-            <span>{format(data.createdAt, 'd MMM HH:mm', { locale: th })}</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <span 
+              className="text-[11px] text-slate-400 dark:text-slate-500 font-mono whitespace-nowrap tabular-nums"
+              title={format(data.createdAt, 'd MMMM yyyy HH:mm:ss น.', { locale: th })}
+            >
+              {format(data.createdAt, 'd MMM HH:mm', { locale: th })}
+            </span>
             {isAdmin && (
               <button
                 type="button"
                 onClick={onDelete}
-                className="p-1 text-slate-300 dark:text-slate-600 hover:text-rose-600 dark:hover:text-rose-400 rounded transition cursor-pointer"
+                className="w-10 h-10 min-w-[40px] min-h-[40px] flex items-center justify-center -mr-1.5 -my-1 rounded-xl text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer"
                 title={isCustomTask ? "ลบงานนี้" : "ลบเคสนี้"}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -3101,19 +3128,19 @@ const CaseCard: React.FC<CaseCardProps> = ({
             >
               <Clock className="w-3 h-3 mr-1" />
               <span>{format(data.createdAt, 'd MMM HH:mm น.', { locale: th })}</span>
-              
-              {/* DELETE BUTTON: ONLY VISIBLE AND ACCESSIBLE TO SOLE ADMIN */}
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={onDelete}
-                  className="ml-1.5 p-1 text-slate-300 dark:text-slate-600 hover:text-red-600 dark:hover:text-red-400 rounded transition cursor-pointer"
-                  title={isCustomTask ? "ลบงานนี้" : "ลบเคสนี้"}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
             </div>
+
+            {/* DELETE BUTTON: ONLY VISIBLE AND ACCESSIBLE TO SOLE ADMIN */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onDelete}
+                className="w-10 h-10 min-w-[40px] min-h-[40px] flex items-center justify-center -mr-1.5 -my-1.5 rounded-xl text-slate-400 dark:text-slate-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition cursor-pointer"
+                title={isCustomTask ? "ลบงานนี้" : "ลบเคสนี้"}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 

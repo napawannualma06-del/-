@@ -498,15 +498,15 @@ export function AdvanceModal({ isOpen, onClose, defaultTab = 'my' }: AdvanceModa
         </div>
 
         {/* Tab & Cycle Filter Bar */}
-        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
           
           {/* Main Navigation Tabs */}
-          <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl overflow-x-auto no-scrollbar max-w-full shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('my')}
               className={clsx(
-                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer",
+                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap",
                 activeTab === 'my'
                   ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -525,7 +525,7 @@ export function AdvanceModal({ isOpen, onClose, defaultTab = 'my' }: AdvanceModa
               type="button"
               onClick={() => setActiveTab('new')}
               className={clsx(
-                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer",
+                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap",
                 activeTab === 'new'
                   ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs font-bold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -540,7 +540,7 @@ export function AdvanceModal({ isOpen, onClose, defaultTab = 'my' }: AdvanceModa
                 type="button"
                 onClick={() => setActiveTab('admin')}
                 className={clsx(
-                  "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer relative",
+                  "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer relative whitespace-nowrap",
                   activeTab === 'admin'
                     ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-2xs font-bold"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -557,72 +557,76 @@ export function AdvanceModal({ isOpen, onClose, defaultTab = 'my' }: AdvanceModa
             )}
           </div>
 
-          {/* Right Controls: รอบบิลตัดยอด & ปุ่มดาวน์โหลด Excel */}
-          <div className="flex items-center gap-2">
-            {/* Cycle Selector */}
-            <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 rounded-xl shadow-2xs text-xs">
-              <CalendarCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div className="flex flex-col">
-                <span className="text-[9px] text-slate-400 leading-none">รอบตัดยอด (26 - 25)</span>
-                <select
-                  value={selectedCycleKey}
-                  onChange={(e) => setSelectedCycleKey(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer"
-                >
-                  {availableCycles.map((c) => (
-                    <option key={c.cycleKey} value={c.cycleKey} className="dark:bg-slate-800">
-                      {c.cycleLabel} ({c.periodLabel})
-                    </option>
-                  ))}
-                </select>
+          {/* Right Controls: รอบบิลตัดยอด & ปุ่มดาวน์โหลด Excel (แสดงเฉพาะแท็บ แอดวานซ์ของฉัน และ แอดมินตรวจอนุมัติ) */}
+          {activeTab !== 'new' && (
+            <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
+              {/* Cycle Selector */}
+              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 rounded-xl shadow-2xs text-xs min-w-0 flex-1 sm:flex-none">
+                <CalendarCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[9px] text-slate-400 leading-none truncate">รอบตัดยอด (26 - 25)</span>
+                  <select
+                    value={selectedCycleKey}
+                    onChange={(e) => setSelectedCycleKey(e.target.value)}
+                    className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer max-w-[170px] sm:max-w-none truncate"
+                  >
+                    {availableCycles.map((c) => (
+                      <option key={c.cycleKey} value={c.cycleKey} className="dark:bg-slate-800">
+                        {c.cycleLabel} ({c.periodLabel})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
 
-            {/* Export Excel Button */}
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap"
-              title="ดาวน์โหลดสรุปยอดเป็นไฟล์ Excel CSV"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Excel</span>
-            </button>
-          </div>
+              {/* Export Excel Button */}
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap shrink-0"
+                title="ดาวน์โหลดสรุปยอดเป็นไฟล์ Excel CSV"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Excel</span>
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Cycle Overview Banner */}
-        <div className="px-4 sm:px-6 py-2 bg-emerald-50/60 dark:bg-emerald-950/20 border-b border-emerald-100 dark:border-emerald-900/40 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
-          <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
-            <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
-              <Coins className="w-3.5 h-3.5 text-emerald-600" />
-              สรุปงวด {selectedCycleInfo.cycleLabel}:
-            </span>
-            <span className="text-slate-500 dark:text-slate-400">
-              ({selectedCycleInfo.periodLabel})
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3 sm:gap-4 font-semibold">
-            <div className="flex items-center gap-1">
-              <span className="text-slate-500 dark:text-slate-400">อนุมัติแล้ว:</span>
-              <span className="text-emerald-600 dark:text-emerald-400 font-bold">
-                {cycleSummary.totalApprovedAmount.toLocaleString()} บาท
+        {/* Cycle Overview Banner - Only shown on 'my' and 'admin' tabs */}
+        {activeTab !== 'new' && (
+          <div className="px-4 sm:px-6 py-2 bg-emerald-50/60 dark:bg-emerald-950/20 border-b border-emerald-100 dark:border-emerald-900/40 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                <Coins className="w-3.5 h-3.5 text-emerald-600" />
+                สรุปงวด {selectedCycleInfo.cycleLabel}:
+              </span>
+              <span className="text-slate-500 dark:text-slate-400">
+                ({selectedCycleInfo.periodLabel})
               </span>
             </div>
-            {cycleSummary.pendingCount > 0 && (
+
+            <div className="flex items-center gap-3 sm:gap-4 font-semibold">
               <div className="flex items-center gap-1">
-                <span className="text-slate-500 dark:text-slate-400">รออนุมัติ:</span>
-                <span className="text-amber-600 dark:text-amber-400 font-bold">
-                  {cycleSummary.totalPendingAmount.toLocaleString()} บาท ({cycleSummary.pendingCount} คำขอ)
+                <span className="text-slate-500 dark:text-slate-400">อนุมัติแล้ว:</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                  {cycleSummary.totalApprovedAmount.toLocaleString()} บาท
                 </span>
               </div>
-            )}
-            <div className="text-slate-400">
-              รวม {cycleSummary.totalRequestsCount} คำขอ
+              {cycleSummary.pendingCount > 0 && (
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-500 dark:text-slate-400">รออนุมัติ:</span>
+                  <span className="text-amber-600 dark:text-amber-400 font-bold">
+                    {cycleSummary.totalPendingAmount.toLocaleString()} บาท ({cycleSummary.pendingCount} คำขอ)
+                  </span>
+                </div>
+              )}
+              <div className="text-slate-400">
+                รวม {cycleSummary.totalRequestsCount} คำขอ
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">

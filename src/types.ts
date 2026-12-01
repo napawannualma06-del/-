@@ -289,6 +289,7 @@ export interface HRProfile {
   probationEndDate: string; // YYYY-MM-DD
   probationStatus: HRProbationStatus; // 'probation' | 'passed'
   notEmployee: boolean;
+  employeeCode?: string; // รหัสพนักงาน เช่น TDE-001
 }
 
 export interface HRProfilesDoc {
@@ -482,6 +483,7 @@ export interface PayrollSettingsDoc {
   payItems: PayrollItemDefinition[];
   usedPayItemIds?: string[]; // รายการที่เคยใช้ในสลิปที่ยืนยันแล้ว (ห้ามลบจริง ให้ปิดใช้งานแทน)
   defaultPayDates?: Record<string, string>; // วันที่จ่ายของแต่ละรอบ (ถ้าบันทึกไว้)
+  employeeCodePrefix?: string; // รหัสนำหน้าพนักงาน ค่าเริ่ม 'TDE'
   // ข้อมูลสำหรับหนังสือรับรองการหักภาษี ณ ที่จ่าย (50 ทวิ)
   legalCompanyName?: string;   // ชื่อนิติบุคคลตามกฎหมาย (แยกจาก companyName ที่ใช้บนสลิป)
   companyAddress?: string;     // ที่อยู่บริษัท
@@ -514,6 +516,7 @@ export interface PayrollSlipItem {
   nameEn?: string;
   type: PayrollItemType;
   amount: number;
+  paidDate?: string; // YYYY-MM-DD (ไม่บังคับ)
 }
 
 export interface PayrollEmployeeSnapshot {
@@ -523,6 +526,13 @@ export interface PayrollEmployeeSnapshot {
   bankName: string;
   accountNumber: string;
   accountName?: string;
+}
+
+export interface PayrollLeaveDays {
+  personal?: number;
+  sick?: number;
+  vacation?: number;
+  other?: number;
 }
 
 export interface PayrollSlip {
@@ -544,6 +554,7 @@ export interface PayrollSlip {
   totalDeductions: number;
   netPay: number;
   remark: string;
+  leaveDays?: PayrollLeaveDays;
   snapshot?: PayrollEmployeeSnapshot;
   employeeName?: string;
   position?: string;

@@ -52,7 +52,31 @@ export const SimpleEmployeeWorkload: React.FC<SimpleEmployeeWorkloadProps> = ({
 }) => {
   const { user: currentUser, registeredUsers: employees, clockIn, fetchRegisteredUsers } = useStore();
   const isAdmin = currentUser?.role === 'admin';
-  const [isExpanded, setIsExpanded] = useState(true);
+  const [isExpanded, setIsExpanded] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const isMobile = window.innerWidth < 768;
+    const saved = localStorage.getItem(isMobile ? 'team_workload_expanded_mobile' : 'team_workload_expanded_desktop');
+    if (saved !== null) {
+      return saved === 'true';
+    }
+    // บนมือถือพับไว้เป็นค่าเริ่ม (false), จอคอมเปิดไว้เป็นค่าเริ่ม (true)
+    return !isMobile;
+  });
+
+  const handleToggleExpand = () => {
+    setIsExpanded((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        const isMobile = window.innerWidth < 768;
+        const key = isMobile ? 'team_workload_expanded_mobile' : 'team_workload_expanded_desktop';
+        try {
+          localStorage.setItem(key, String(next));
+        } catch {}
+      }
+      return next;
+    });
+  };
+
   const [clockOutTarget, setClockOutTarget] = useState<UserProfile | null>(null);
 
   // Calculate workloads
@@ -95,10 +119,13 @@ export const SimpleEmployeeWorkload: React.FC<SimpleEmployeeWorkloadProps> = ({
     return true;
   });
 
-  // Sort: Busy employees first, then idle, then off-work at the bottom
+  // Sort: คนที่ "เข้างานอยู่" (!isOffWork) ก่อนเสมอ คนที่หยุด (isOffWork) ไว้ท้าย
   regularEmployees.sort((a, b) => {
+    // 1. เข้างานอยู่มาก่อนคนที่หยุด
     if (a.isOffWork !== b.isOffWork) return a.isOffWork ? 1 : -1;
+    // 2. ถ้าเข้างานอยู่เหมือนกัน: เรียงคนที่มีเคสกำลังทำมาก่อน
     if (b.activeCount !== a.activeCount) return b.activeCount - a.activeCount;
+    // 3. เรียงตามชื่อภาษาไทย
     return a.name.localeCompare(b.name, 'th');
   });
 
@@ -112,15 +139,20 @@ export const SimpleEmployeeWorkload: React.FC<SimpleEmployeeWorkloadProps> = ({
       className
     )}>
       {/* Header Bar */}
-      <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+      <div className="px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white whitespace-nowrap">
-              สถานะทีมงาน
-            </h3>
+            <div className="flex flex-col">
+              <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white whitespace-nowrap leading-tight">
+                สถานะทีมงาน
+              </h3>
+              <span className="text-[10px] text-slate-400 dark:text-slate-500 font-normal leading-tight">
+                แตะชื่อเพื่อดูเคสของคนนั้น
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <span className="inline-flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-amber-500" />
               <span>ติดเคส <strong className="text-slate-800 dark:text-slate-200">{totalBusy}</strong></span>
@@ -142,20 +174,20 @@ export const SimpleEmployeeWorkload: React.FC<SimpleEmployeeWorkloadProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {selectedEmployeeName && onSelectEmployee && (
             <button
               type="button"
               onClick={() => onSelectEmployee(null)}
-              className="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 font-semibold cursor-pointer transition"
+              className="text-xs px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 font-semibold cursor-pointer transition min-h-[36px] flex items-center"
             >
               แสดงทุกคน
             </button>
           )}
           <button
             type="button"
-            onClick={() => setIsExpanded(!isExpanded)}
-            className="px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer transition flex items-center gap-1"
+            onClick={handleToggleExpand}
+            className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer transition flex items-center gap-1 min-h-[36px]"
             title={isExpanded ? 'ย่อแถบสรุป' : 'ขยายแถบสรุป'}
           >
             <span className="hidden sm:inline">{isExpanded ? 'ซ่อน' : 'ดูรายชื่อ'}</span>

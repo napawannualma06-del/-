@@ -653,15 +653,15 @@ export function OvertimeModal({
         </div>
 
         {/* Tab & Cycle Filter Bar */}
-        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
           
           {/* Main Navigation Tabs */}
-          <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl">
+          <div className="flex items-center gap-1 bg-slate-200/70 dark:bg-slate-800 p-1 rounded-xl overflow-x-auto no-scrollbar max-w-full shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('my')}
               className={clsx(
-                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer",
+                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap",
                 activeTab === 'my'
                   ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -680,7 +680,7 @@ export function OvertimeModal({
               type="button"
               onClick={() => setActiveTab('new')}
               className={clsx(
-                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer",
+                "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap",
                 activeTab === 'new'
                   ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -695,7 +695,7 @@ export function OvertimeModal({
                 type="button"
                 onClick={() => setActiveTab('admin')}
                 className={clsx(
-                  "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer relative",
+                  "px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer relative whitespace-nowrap",
                   activeTab === 'admin'
                     ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
@@ -712,39 +712,41 @@ export function OvertimeModal({
             )}
           </div>
 
-          {/* Right Controls: รอบบิลตัดยอด & ปุ่มดาวน์โหลด Excel */}
-          <div className="flex items-center gap-2">
-            {/* Cycle Selector */}
-            <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-xl shadow-2xs">
-              <CalendarCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <div className="flex flex-col">
-                <span className="text-[9px] font-semibold text-slate-400 leading-none">รอบตัดยอด (26 - 25)</span>
-                <select
-                  value={selectedCycleKey}
-                  onChange={(e) => setSelectedCycleKey(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer"
-                >
-                  {availableCycles.map(c => (
-                    <option key={c.cycleKey} value={c.cycleKey}>
-                      {c.cycleLabel} ({c.periodLabel})
-                    </option>
-                  ))}
-                </select>
+          {/* Right Controls: รอบบิลตัดยอด & ปุ่มดาวน์โหลด Excel (แสดงเฉพาะแท็บ OT ของฉัน และ แอดมินตรวจอนุมัติ) */}
+          {activeTab !== 'new' && (
+            <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
+              {/* Cycle Selector */}
+              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-xl shadow-2xs min-w-0 flex-1 sm:flex-none">
+                <CalendarCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div className="flex flex-col min-w-0">
+                  <span className="text-[9px] font-semibold text-slate-400 leading-none truncate">รอบตัดยอด (26 - 25)</span>
+                  <select
+                    value={selectedCycleKey}
+                    onChange={(e) => setSelectedCycleKey(e.target.value)}
+                    className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-hidden cursor-pointer max-w-[170px] sm:max-w-none truncate"
+                  >
+                    {availableCycles.map(c => (
+                      <option key={c.cycleKey} value={c.cycleKey}>
+                        {c.cycleLabel} ({c.periodLabel})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
 
-            {/* Export Excel Button */}
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-xs active:scale-95 whitespace-nowrap"
-              title="ส่งออกสรุปยอด OT ตามรอบบิลเป็นไฟล์ Excel CSV"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">ดาวน์โหลด Excel</span>
-              <span className="inline sm:hidden">Excel</span>
-            </button>
-          </div>
+              {/* Export Excel Button */}
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer shadow-xs active:scale-95 whitespace-nowrap shrink-0"
+                title="ส่งออกสรุปยอด OT ตามรอบบิลเป็นไฟล์ Excel CSV"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">ดาวน์โหลด Excel</span>
+                <span className="inline sm:hidden">Excel</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Content Body */}

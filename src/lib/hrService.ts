@@ -57,7 +57,160 @@ export function getDefaultHRProfile(fallbackName = ''): HRProfile {
     probationEndDate: '',
     probationStatus: 'probation',
     notEmployee: false,
+    employeeCode: '',
   };
+}
+
+export interface EmployeeCodeAssignmentPreviewItem {
+  uid: string;
+  name: string;
+  fullName: string;
+  startDate: string;
+  assignedCode: string;
+}
+
+export interface EmployeeCodeSkippedItem {
+  uid: string;
+  name: string;
+  fullName: string;
+}
+
+export interface EmployeeCodePlanResult {
+  prefix: string;
+  maxExistingNumber: number;
+  assignments: EmployeeCodeAssignmentPreviewItem[];
+  missingStartDate: EmployeeCodeSkippedItem[];
+  alreadyAssignedCount: number;
+}
+
+/**
+ * คำนวณแผนการออกรหัสพนักงานเรียงตามอายุงาน (วันเริ่มงานเก่า -> ใหม่, ถ้าวันเริ่มงานเท่ากันเรียงตามชื่อ)
+ * - คัดเฉพาะคนที่ notEmployee === false และยังไม่มี employeeCode
+ * - คนที่ยังไม่มี startDate ข้ามไปและรวมรายชื่อแจ้งเตือน
+ * - เลขถัดไป = เลขสูงสุดที่มีอยู่ + 1 เติม 0 ให้ครบ 3 หลัก เช่น TDE-001
+ */
+export function buildEmployeeCodeAssignmentPlan(
+  employees: Array<{ uid: string; name: string }>,
+  profiles: Record<string, HRProfile>,
+  rawPrefix = 'TDE'
+): EmployeeCodePlanResult {
+  const cleanPrefix = (rawPrefix || 'TDE').trim() || 'TDE';
+
+  let maxExistingNumber = 0;
+  Object.values(profiles).forEach((prof) => {
+    const code = (prof?.employeeCode || '').trim();
+    if (!code) return;
+    const match = code.match(/(\d+)$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (Number.isFinite(num) && num > maxExistingNumber) {
+        maxExistingNumber = num;
+      }
+    }
+  });
+
+  const eligible: Array<{
+    uid: string;
+    name: string;
+    fullName: string;
+    sortName: string;
+    startDate: string;
+  }> = [];
+  const missingStartDate: EmployeeCodeSkippedItem[] = [];
+  let alreadyAssignedCount = 0;
+
+  employees.forEach((emp) => {
+    const p = profiles[emp.uid] || getDefaultHRProfile(emp.name);
+    if (p.notEmployee) return;
+
+    const existingCode = (p.employeeCode || '').trim();
+    if (existingCode) {
+      alreadyAssignedCount += 1;
+      return;
+    }
+
+    const startDate = (p.startDate || '').trim();
+    const displayFullName = (p.fullName || '').trim() || emp.name;
+    if (!startDate) {
+      missingStartDate.push({
+        uid: emp.uid,
+        name: emp.name,
+        fullName: displayFullName,
+      });
+      return;
+    }
+
+    eligible.push({
+      uid: emp.uid,
+      name: emp.name,
+      fullName: displayFullName,
+      sortName: displayFullName,
+      startDate,
+    });
+  });
+
+  eligible.sort((a, b) => {
+    const dateCmp = a.startDate.localeCompare(b.startDate);
+    if (dateCmp !== 0) return dateCmp;
+    return a.sortName.localeCompare(b.sortName, 'th');
+  });
+
+  const assignments: EmployeeCodeAssignmentPreviewItem[] = eligible.map((item, idx) => {
+    const nextNum = maxExistingNumber + idx + 1;
+    const assignedCode = `${cleanPrefix}-${String(nextNum).padStart(3, '0')}`;
+    return {
+      uid: item.uid,
+      name: item.name,
+      fullName: item.fullName,
+      startDate: item.startDate,
+      assignedCode,
+    };
+  });
+
+  return {
+    prefix: cleanPrefix,
+    maxExistingNumber,
+    assignments,
+    missingStartDate,
+    alreadyAssignedCount,
+  };
+}
+
+/**
+ * บันทึกรหัสพนักงานที่ออกใหม่ทั้งหมดพร้อมกันด้วย writeBatch
+ */
+export async function batchSaveAssignedEmployeeCodes(
+  currentProfiles: Record<string, HRProfile>,
+  assignments: EmployeeCodeAssignmentPreviewItem[],
+  employeesMap: Record<string, { uid: string; name: string }>,
+  updatedBy: string
+): Promise<Record<string, HRProfile>> {
+  const nextProfiles: Record<string, HRProfile> = { ...currentProfiles };
+
+  assignments.forEach((item) => {
+    const fallbackName = employeesMap[item.uid]?.name || item.name;
+    const base = nextProfiles[item.uid] || getDefaultHRProfile(fallbackName);
+    nextProfiles[item.uid] = {
+      ...base,
+      employeeCode: item.assignedCode,
+    };
+  });
+
+  const batch = writeBatch(db);
+  const hrProfilesRef = doc(db, 'system_settings', 'hr_profiles');
+  batch.set(
+    hrProfilesRef,
+    {
+      profiles: nextProfiles,
+      linkedGmails: deleteField(),
+      updatedAt: Date.now(),
+      updatedBy,
+    },
+    { mergeFields: ['profiles', 'updatedAt', 'updatedBy', 'linkedGmails'] }
+  );
+  await batch.commit();
+
+  return nextProfiles;
 }
 
 /**

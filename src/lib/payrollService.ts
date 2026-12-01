@@ -88,6 +88,23 @@ export function getDefaultPayItems(): PayrollItemDefinition[] {
   ];
 }
 
+export function getDefaultPayDate(cycleKey: string): string {
+  const parts = (cycleKey || '').trim().split('-').map(Number);
+  if (parts.length !== 2 || parts.some((n) => !Number.isFinite(n))) {
+    const now = new Date();
+    const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(last)}`;
+  }
+  const [year, month] = parts;
+  if (month < 1 || month > 12) {
+    return `${cycleKey}-28`;
+  }
+  const lastDay = new Date(year, month, 0).getDate();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(lastDay)}`;
+}
+
 export function getDefaultPayrollSettings(): PayrollSettingsDoc {
   return {
     companyName: DEFAULT_COMPANY_NAME,
@@ -99,6 +116,7 @@ export function getDefaultPayrollSettings(): PayrollSettingsDoc {
     payItems: getDefaultPayItems(),
     usedPayItemIds: [],
     defaultPayDates: {},
+    employeeCodePrefix: 'TDE',
     legalCompanyName: '',
     companyAddress: '',
     companyTaxId: '',
@@ -152,6 +170,10 @@ export async function fetchPayrollSettings(): Promise<PayrollSettingsDoc> {
           data.defaultPayDates && typeof data.defaultPayDates === 'object'
             ? data.defaultPayDates
             : {},
+        employeeCodePrefix:
+          typeof data.employeeCodePrefix === 'string' && data.employeeCodePrefix.trim()
+            ? data.employeeCodePrefix.trim()
+            : 'TDE',
         legalCompanyName:
           typeof data.legalCompanyName === 'string' ? data.legalCompanyName.trim() : '',
         companyAddress:
@@ -216,6 +238,7 @@ export async function savePayrollSettings(
     })),
     usedPayItemIds: Array.from(new Set(settings.usedPayItemIds || [])),
     defaultPayDates: settings.defaultPayDates || {},
+    employeeCodePrefix: (settings.employeeCodePrefix || '').trim() || 'TDE',
     legalCompanyName: (settings.legalCompanyName || '').trim(),
     companyAddress: (settings.companyAddress || '').trim(),
     companyTaxId: (settings.companyTaxId || '').trim(),
@@ -548,6 +571,7 @@ export function calculatePayrollSlipValues(params: {
     nameEn: it.nameEn || '',
     type: it.type === 'deduction' ? 'deduction' : 'earning',
     amount: round2(Math.max(0, Number(it.amount) || 0)),
+    ...(it.paidDate && it.paidDate.trim() ? { paidDate: it.paidDate.trim() } : {}),
   }));
 
   const earningItemsTotal = round2(
@@ -584,7 +608,7 @@ export function calculatePayrollSlipValues(params: {
 }
 
 /**
- * คำนวณยอดสะสมทั้งปี (YTD) จากสลิปที่ยืนยันแล้วในปีเดียวกันของพนักงานคนนั้น + รวมสลิปรอบนี้
+ * คำนวณยอดสะสมทั้งปี (YTD) = ยอดยกมา + สลิปที่ status = 'confirmed' ในปีเดียวกันและ cycleKey น้อยกว่ารอบนี้ + ยอดของสลิปรอบนี้
  */
 export function calculateYTDTotals(
   otherConfirmedSlipsInYear: PayrollSlip[],
@@ -593,25 +617,40 @@ export function calculateYTDTotals(
     totalEarnings: number;
     withholdingTax: number;
     ssoAmount: number;
-  }
+  },
+  openingBalances?: {
+    openingIncome?: number;
+    openingTax?: number;
+    openingSso?: number;
+  } | null
 ): {
   ytdEarnings: number;
   ytdTax: number;
   ytdSso: number;
   previousConfirmedCount: number;
 } {
+  const currentYear = getYearFromCycleKey(currentCycleKey);
   const previousSlips = otherConfirmedSlipsInYear.filter(
-    (s) => s.cycleKey !== currentCycleKey && s.status === 'confirmed'
+    (s) =>
+      s.status === 'confirmed' &&
+      getYearFromCycleKey(s.cycleKey) === currentYear &&
+      s.cycleKey < currentCycleKey
   );
+
+  const openEarnings = round2(Math.max(0, Number(openingBalances?.openingIncome) || 0));
+  const openTax = round2(Math.max(0, Number(openingBalances?.openingTax) || 0));
+  const openSso = round2(Math.max(0, Number(openingBalances?.openingSso) || 0));
 
   const prevEarnings = previousSlips.reduce((sum, s) => sum + (Number(s.totalEarnings) || 0), 0);
   const prevTax = previousSlips.reduce((sum, s) => sum + (Number(s.withholdingTax) || 0), 0);
   const prevSso = previousSlips.reduce((sum, s) => sum + (Number(s.ssoAmount) || 0), 0);
 
   return {
-    ytdEarnings: round2(prevEarnings + (Number(currentSlipValues.totalEarnings) || 0)),
-    ytdTax: round2(prevTax + (Number(currentSlipValues.withholdingTax) || 0)),
-    ytdSso: round2(prevSso + (Number(currentSlipValues.ssoAmount) || 0)),
+    ytdEarnings: round2(
+      openEarnings + prevEarnings + (Number(currentSlipValues.totalEarnings) || 0)
+    ),
+    ytdTax: round2(openTax + prevTax + (Number(currentSlipValues.withholdingTax) || 0)),
+    ytdSso: round2(openSso + prevSso + (Number(currentSlipValues.ssoAmount) || 0)),
     previousConfirmedCount: previousSlips.length,
   };
 }
@@ -651,7 +690,7 @@ export async function savePayrollSlip(params: {
     employeeId,
     cycleKey,
     year,
-    payDate: payDate || `${cycleKey}-25`,
+    payDate: payDate || getDefaultPayDate(cycleKey),
     status,
     salary: calc.salary,
     hourlyRate: calc.hourlyRate,

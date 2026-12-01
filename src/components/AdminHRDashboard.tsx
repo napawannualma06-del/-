@@ -45,10 +45,13 @@ import {
   DEFAULT_PROBATION_DAYS,
   DEFAULT_SSO_CAP_AMOUNT,
   DEFAULT_SSO_RATE_PERCENT,
+  EmployeeCodePlanResult,
   HR_PRIVATE_IDLE_TIMEOUT_MS,
   SELF_PROFILE_FIELD_LABELS,
   approveEmployeeProfileRequest,
   autoApplyFirstTimeProfileRequests,
+  batchSaveAssignedEmployeeCodes,
+  buildEmployeeCodeAssignmentPlan,
   calculateMonthlySSODeduction,
   calculateProbationEndDate,
   calculateTenureText,
@@ -73,6 +76,7 @@ import {
   syncProfileStatusMaskedSummaryByAdmin,
   unlinkEmployeeLoginLink,
 } from '../lib/hrService';
+import { fetchPayrollSettings } from '../lib/payrollService';
 import { getOTCycleFromDate, getOTCycleInfo } from '../lib/otUtils';
 import { AnimalAvatar } from './AnimalAvatar';
 
@@ -108,6 +112,7 @@ export function AdminHRDashboard() {
   // Modals
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
   const [showNotEmployeeModal, setShowNotEmployeeModal] = useState(false);
+  const [showGenerateCodeModal, setShowGenerateCodeModal] = useState(false);
 
   // HR Confidential Unlock State (Firebase Email/Password Auth or Google HR/Super/Executive Role)
   const [isHrUnlocked, setIsHrUnlocked] = useState<boolean>(false);
@@ -361,7 +366,8 @@ export function AdminHRDashboard() {
         (emp.username || '').toLowerCase().includes(q) ||
         (p.fullName || '').toLowerCase().includes(q) ||
         (p.nickname || '').toLowerCase().includes(q) ||
-        (p.position || '').toLowerCase().includes(q)
+        (p.position || '').toLowerCase().includes(q) ||
+        (p.employeeCode || '').toLowerCase().includes(q)
       );
     });
   }, [visibleEmployees, profiles, searchQuery, probationFilter]);
@@ -645,15 +651,27 @@ export function AdminHRDashboard() {
             )}
 
             {editHRPrivate && (
-              <button
-                type="button"
-                disabled={loadError || loading}
-                onClick={() => setShowNotEmployeeModal(true)}
-                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-              >
-                <Settings className="w-3.5 h-3.5 text-indigo-500" />
-                <span>ตั้งค่าบัญชีที่ไม่ใช่พนักงาน</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={loadError || loading}
+                  onClick={() => setShowGenerateCodeModal(true)}
+                  className="px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <CreditCard className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>ออกรหัสพนักงาน</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loadError || loading}
+                  onClick={() => setShowNotEmployeeModal(true)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Settings className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>ตั้งค่าบัญชีที่ไม่ใช่พนักงาน</span>
+                </button>
+              </>
             )}
 
             <button
@@ -1174,8 +1192,13 @@ export function AdminHRDashboard() {
                             size="sm"
                           />
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition truncate">
-                              {p.fullName || emp.name}
+                            <div className="font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition truncate flex items-center gap-1.5 flex-wrap">
+                              <span>{p.fullName || emp.name}</span>
+                              {p.employeeCode && p.employeeCode.trim() && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold">
+                                  {p.employeeCode.trim()}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] text-slate-400 truncate">
                               บัญชี: {emp.name} {emp.username ? `(@${emp.username})` : ''}
@@ -1260,6 +1283,8 @@ export function AdminHRDashboard() {
         <EmployeeHRProfileModal
           employee={editingEmployee}
           initialProfile={profiles[editingEmployee.uid] || getDefaultHRProfile(editingEmployee.name)}
+          allProfiles={profiles}
+          allUsers={allActiveUsers}
           disabledSave={loadError || loading || isSaving}
           readOnly={!editHRPrivate}
           isHrUnlocked={isHrUnlocked}
@@ -1281,6 +1306,25 @@ export function AdminHRDashboard() {
           onSave={(updatedProfile, updatedPrivate) =>
             handleSaveEmployeeProfile(editingEmployee.uid, updatedProfile, updatedPrivate)
           }
+        />
+      )}
+
+      {/* MODAL 1.2: Generate Employee Codes by Tenure Modal */}
+      {showGenerateCodeModal && editHRPrivate && (
+        <GenerateEmployeeCodesModal
+          employees={allActiveUsers}
+          profiles={profiles}
+          actorName={hrUnlockedEmail || user?.name || user?.username || 'Admin'}
+          onClose={() => setShowGenerateCodeModal(false)}
+          onSaved={(updatedProfiles, count) => {
+            setProfiles(updatedProfiles);
+            setShowGenerateCodeModal(false);
+            setStatusNotice({
+              type: 'success',
+              message: `ออกรหัสพนักงานและบันทึกเรียบร้อยแล้ว (${count} คน)`,
+            });
+            setTimeout(() => setStatusNotice(null), 4000);
+          }}
         />
       )}
 
@@ -1438,6 +1482,8 @@ export function AdminHRDashboard() {
 function EmployeeHRProfileModal({
   employee,
   initialProfile,
+  allProfiles,
+  allUsers,
   disabledSave,
   readOnly = false,
   isHrUnlocked,
@@ -1450,6 +1496,8 @@ function EmployeeHRProfileModal({
 }: {
   employee: { uid: string; name: string; username?: string; avatarEmoji?: string };
   initialProfile: HRProfile;
+  allProfiles: Record<string, HRProfile>;
+  allUsers: Array<{ uid: string; name: string }>;
   disabledSave: boolean;
   readOnly?: boolean;
   isHrUnlocked: boolean;
@@ -1463,6 +1511,8 @@ function EmployeeHRProfileModal({
   const [fullName, setFullName] = useState(initialProfile.fullName || employee.name || '');
   const [nickname, setNickname] = useState(initialProfile.nickname || '');
   const [position, setPosition] = useState(initialProfile.position || '');
+  const [employeeCode, setEmployeeCode] = useState(initialProfile.employeeCode || '');
+  const [codeDuplicateError, setCodeDuplicateError] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(initialProfile.startDate || '');
   const [probationDays, setProbationDays] = useState<number>(
     initialProfile.probationDays ?? DEFAULT_PROBATION_DAYS
@@ -1707,6 +1757,7 @@ function EmployeeHRProfileModal({
     probationEndDate,
     probationStatus,
     notEmployee: Boolean(initialProfile.notEmployee),
+    employeeCode: employeeCode.trim(),
   };
 
   const badge = getProbationBadgeInfo(previewProfile);
@@ -1727,6 +1778,22 @@ function EmployeeHRProfileModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaveBlocked) return;
+
+    const cleanCode = employeeCode.trim();
+    if (cleanCode) {
+      const normalizedTarget = cleanCode.toUpperCase();
+      for (const [otherUid, otherProf] of Object.entries(allProfiles)) {
+        if (otherUid === employee.uid) continue;
+        const otherCode = (otherProf?.employeeCode || '').trim().toUpperCase();
+        if (otherCode && otherCode === normalizedTarget) {
+          const otherUser = allUsers.find((u) => u.uid === otherUid);
+          const ownerName = otherProf?.fullName || otherUser?.name || otherUid;
+          setCodeDuplicateError(`รหัสพนักงาน "${cleanCode}" ซ้ำกับ "${ownerName}" กรุณาใช้รหัสอื่น`);
+          return;
+        }
+      }
+    }
+    setCodeDuplicateError(null);
     await onSave(previewProfile, isHrUnlocked ? privateData : undefined);
   };
 
@@ -1761,18 +1828,36 @@ function EmployeeHRProfileModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          {/* Basic Name & Position */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Basic Name, Employee Code & Position */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 ชื่อ-นามสกุลจริง
               </label>
               <input
                 type="text"
+                disabled={readOnly}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="เช่น สมชาย ใจดี"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                รหัสพนักงาน
+              </label>
+              <input
+                type="text"
+                disabled={readOnly}
+                value={employeeCode}
+                onChange={(e) => {
+                  setEmployeeCode(e.target.value);
+                  if (codeDuplicateError) setCodeDuplicateError(null);
+                }}
+                placeholder="เช่น TDE-001"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono font-bold text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
               />
             </div>
 
@@ -1782,26 +1867,35 @@ function EmployeeHRProfileModal({
               </label>
               <input
                 type="text"
+                disabled={readOnly}
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
                 placeholder="เช่น ชาย"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 ตำแหน่ง
               </label>
               <input
                 type="text"
+                disabled={readOnly}
                 value={position}
                 onChange={(e) => setPosition(e.target.value)}
                 placeholder="เช่น พนักงานตรวจสอบเคส, แอดมิน"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
               />
             </div>
           </div>
+
+          {codeDuplicateError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{codeDuplicateError}</span>
+            </div>
+          )}
 
           {/* Start Date, Probation Days, Probation End Date */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-3">
@@ -3369,4 +3463,241 @@ function ProfileRequestComparisonModal({
     </div>
   );
 }
+
+// ===============================================================
+// Sub-Modal 5: Generate Employee Codes by Tenure Modal
+// ===============================================================
+
+function GenerateEmployeeCodesModal({
+  employees,
+  profiles,
+  actorName,
+  onClose,
+  onSaved,
+}: {
+  employees: Array<{ uid: string; name: string; username?: string }>;
+  profiles: Record<string, HRProfile>;
+  actorName: string;
+  onClose: () => void;
+  onSaved: (updatedProfiles: Record<string, HRProfile>, assignedCount: number) => void;
+}) {
+  const [prefix, setPrefix] = useState<string>('TDE');
+  const [loadingPrefix, setLoadingPrefix] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let isCancelled = false;
+    async function loadPrefix() {
+      setLoadingPrefix(true);
+      try {
+        const cfg = await fetchPayrollSettings();
+        if (!isCancelled && cfg.employeeCodePrefix && cfg.employeeCodePrefix.trim()) {
+          setPrefix(cfg.employeeCodePrefix.trim());
+        }
+      } catch {
+        // fallback to 'TDE'
+      } finally {
+        if (!isCancelled) {
+          setLoadingPrefix(false);
+        }
+      }
+    }
+    loadPrefix();
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
+
+  const plan = useMemo<EmployeeCodePlanResult>(() => {
+    return buildEmployeeCodeAssignmentPlan(employees, profiles, prefix);
+  }, [employees, profiles, prefix]);
+
+  const handleConfirmSave = async () => {
+    if (saving || plan.assignments.length === 0) return;
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const employeesMap: Record<string, { uid: string; name: string }> = {};
+      employees.forEach((e) => {
+        employeesMap[e.uid] = { uid: e.uid, name: e.name };
+      });
+      const updated = await batchSaveAssignedEmployeeCodes(
+        profiles,
+        plan.assignments,
+        employeesMap,
+        actorName
+      );
+      onSaved(updated, plan.assignments.length);
+    } catch (err) {
+      console.error('Error batch saving employee codes:', err);
+      setErrorMsg('ไม่สามารถบันทึกรหัสพนักงานได้ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl p-5 space-y-4 max-h-[90vh] flex flex-col">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400">
+              <CreditCard className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                ออกรหัสพนักงานเรียงตามอายุงาน
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                รหัสนำหน้า: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{plan.prefix}</strong> •
+                เรียงตามวันเริ่มงานเก่า → ใหม่ (ถ้าวันเริ่มงานเท่ากันเรียงตามชื่อ)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {loadingPrefix ? (
+          <div className="py-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
+            <span>กำลังโหลดการตั้งค่ารหัสพนักงาน...</span>
+          </div>
+        ) : (
+          <div className="overflow-y-auto flex-1 space-y-4 text-xs pr-1">
+            {/* Summary Info */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800">
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">จะได้รับรหัสรอบนี้</div>
+                <div className="text-lg font-black text-indigo-700 dark:text-indigo-300 mt-0.5 tabular-nums">
+                  {plan.assignments.length} <span className="text-xs font-normal">คน</span>
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">มีรหัสอยู่แล้ว</div>
+                <div className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5 tabular-nums">
+                  {plan.alreadyAssignedCount} <span className="text-xs font-normal">คน</span>
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                <div className="text-[10px] text-amber-700 dark:text-amber-300">ยังไม่ได้ใส่วันเริ่มงาน</div>
+                <div className="text-lg font-black text-amber-800 dark:text-amber-200 mt-0.5 tabular-nums">
+                  {plan.missingStartDate.length} <span className="text-xs font-normal">คน</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Preview Table: ชื่อ / วันเริ่มงาน / รหัสที่จะได้ */}
+            <div className="space-y-2">
+              <div className="font-bold text-slate-800 dark:text-slate-200">
+                ตารางตรวจสอบก่อนบันทึก (ชื่อ / วันเริ่มงาน / รหัสที่จะได้)
+              </div>
+              {plan.assignments.length === 0 ? (
+                <div className="p-6 text-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 text-slate-500">
+                  ไม่มีพนักงานที่ต้องออกรหัสใหม่ (ทุกคนที่มีวันเริ่มงานได้รับรหัสครบแล้ว)
+                </div>
+              ) : (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                        <th className="px-3.5 py-2.5 text-left">ชื่อ</th>
+                        <th className="px-3.5 py-2.5 text-center">วันเริ่มงาน</th>
+                        <th className="px-3.5 py-2.5 text-right">รหัสที่จะได้</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {plan.assignments.map((item) => (
+                        <tr key={item.uid} className="bg-white dark:bg-slate-900">
+                          <td className="px-3.5 py-2.5 font-semibold text-slate-900 dark:text-white">
+                            {item.fullName}
+                            {item.fullName !== item.name && (
+                              <span className="ml-1.5 text-[10px] text-slate-400 font-normal">
+                                ({item.name})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-center font-mono text-slate-700 dark:text-slate-300">
+                            {item.startDate}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right">
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/80 border border-indigo-200 dark:border-indigo-800 font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                              {item.assignedCode}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Skipped List: ยังไม่ได้ใส่วันเริ่มงาน */}
+            {plan.missingStartDate.length > 0 && (
+              <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2">
+                <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>ยังไม่ได้ใส่วันเริ่มงาน (ข้ามไป {plan.missingStartDate.length} คน)</span>
+                </div>
+                <p className="text-[11px] text-amber-700 dark:text-amber-300/90">
+                  กรุณาใส่วันเริ่มงานให้พนักงานด้านล่างนี้ก่อน แล้วกดปุ่ม "ออกรหัสพนักงาน" อีกครั้ง:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {plan.missingStartDate.map((emp) => (
+                    <span
+                      key={emp.uid}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-slate-800 dark:text-slate-200 font-semibold text-[11px]"
+                    >
+                      {emp.fullName}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Footer */}
+        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            ยกเลิก
+          </button>
+          <button
+            type="button"
+            disabled={loadingPrefix || saving || plan.assignments.length === 0}
+            onClick={handleConfirmSave}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>
+              {saving
+                ? 'กำลังบันทึก...'
+                : `ยืนยันบันทึกรหัสพนักงาน (${plan.assignments.length} คน)`}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 

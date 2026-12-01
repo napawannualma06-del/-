@@ -70,6 +70,7 @@ import {
   fetchEmployeeYearConfirmedSlips,
   fetchPayrollSettings,
   fetchPayrollSlip,
+  getDefaultPayDate,
   getDefaultPayrollSettings,
   getYearFromCycleKey,
   round2,
@@ -84,6 +85,7 @@ import {
   PayslipYTDInfo,
   downloadBatchPayslipsPdf,
   downloadSinglePayslipPdf,
+  formatPaidDateShort,
 } from './PayslipDocument';
 import {
   TaxCertificate50TawiData,
@@ -137,7 +139,7 @@ export function AdminPayrollDashboard() {
     );
   }, [availableCycles, selectedCycleKey]);
 
-  const [payDate, setPayDate] = useState<string>(() => `${selectedCycleKey}-25`);
+  const [payDate, setPayDate] = useState<string>(() => getDefaultPayDate(selectedCycleKey));
 
   // Basic HR Profiles & Payroll Settings (system_settings)
   const [profiles, setProfiles] = useState<Record<string, HRProfile>>({});
@@ -179,6 +181,7 @@ export function AdminPayrollDashboard() {
   const [previewSlipData, setPreviewSlipData] = useState<{
     slip: PayrollSlip;
     employeeUsername?: string;
+    employeeCode?: string;
     ytdTotals: PayslipYTDInfo;
   } | null>(null);
   const [loadingPreviewEmpId, setLoadingPreviewEmpId] = useState<string | null>(null);
@@ -188,6 +191,7 @@ export function AdminPayrollDashboard() {
   const [singlePrintJob, setSinglePrintJob] = useState<{
     slip: PayrollSlip;
     employeeUsername?: string;
+    employeeCode?: string;
     fullName: string;
     ytdTotals: PayslipYTDInfo;
   } | null>(null);
@@ -197,6 +201,7 @@ export function AdminPayrollDashboard() {
     Array<{
       slip: PayrollSlip;
       employeeUsername?: string;
+      employeeCode?: string;
       ytdTotals: PayslipYTDInfo;
     }>
   >([]);
@@ -289,7 +294,7 @@ export function AdminPayrollDashboard() {
         if (savedPayDate) {
           setPayDate(savedPayDate);
         } else {
-          setPayDate(`${selectedCycleKey}-25`);
+          setPayDate(getDefaultPayDate(selectedCycleKey));
         }
       } catch (err) {
         console.error('Error loading payroll base settings:', err);
@@ -312,7 +317,7 @@ export function AdminPayrollDashboard() {
   // Update payDate default when cycle changes
   useEffect(() => {
     const saved = settings.defaultPayDates?.[selectedCycleKey];
-    setPayDate(saved || `${selectedCycleKey}-25`);
+    setPayDate(saved || getDefaultPayDate(selectedCycleKey));
   }, [selectedCycleKey, settings.defaultPayDates]);
 
   // Active employees excluding rejected and notEmployee
@@ -443,18 +448,22 @@ export function AdminPayrollDashboard() {
         canDisplayNumbers = true;
       } else if (rowData && multipliersReady) {
         // Build default items from existing draft slip or 0
-        const existingItemMap = new Map<string, number>();
-        slip?.items?.forEach((it) => existingItemMap.set(it.id, Number(it.amount) || 0));
+        const existingItemMap = new Map<string, PayrollSlipItem>();
+        slip?.items?.forEach((it) => existingItemMap.set(it.id, it));
 
         const activeItems: PayrollSlipItem[] = settings.payItems
           .filter((def) => def.enabled || existingItemMap.has(def.id))
-          .map((def) => ({
-            id: def.id,
-            name: def.name,
-            nameEn: def.nameEn,
-            type: def.type,
-            amount: existingItemMap.get(def.id) || 0,
-          }));
+          .map((def) => {
+            const prev = existingItemMap.get(def.id);
+            return {
+              id: def.id,
+              name: def.name,
+              nameEn: def.nameEn,
+              type: def.type,
+              amount: Number(prev?.amount) || 0,
+              ...(prev?.paidDate ? { paidDate: prev.paidDate } : {}),
+            };
+          });
 
         const calc = calculatePayrollSlipValues({
           privateData: rowData.privateData,
@@ -639,6 +648,31 @@ export function AdminPayrollDashboard() {
     };
   }, [batchPrintJobs, selectedCycleKey]);
 
+  const fetchEmployeeTaxCertOpening = useCallback(
+    async (
+      year: number,
+      employeeId: string
+    ): Promise<{
+      cert: TaxCertificateDoc | null;
+      hasTaxCertDoc: boolean;
+    }> => {
+      try {
+        const snap = await getDoc(doc(db, 'tax_certificates', `${year}_${employeeId}`));
+        if (snap.exists()) {
+          return {
+            cert: snap.data() as TaxCertificateDoc,
+            hasTaxCertDoc: true,
+          };
+        }
+        return { cert: null, hasTaxCertDoc: false };
+      } catch (err) {
+        console.warn(`Could not fetch tax_certificates/${year}_${employeeId}:`, err);
+        return { cert: null, hasTaxCertDoc: false };
+      }
+    },
+    []
+  );
+
   const handleOpenSlipPreview = async (
     slip: PayrollSlip,
     employeeUsername?: string
@@ -647,15 +681,30 @@ export function AdminPayrollDashboard() {
     setLoadingPreviewEmpId(slip.employeeId);
     try {
       const year = getYearFromCycleKey(slip.cycleKey);
-      const ytdSlips = await fetchEmployeeYearConfirmedSlips(slip.employeeId, year);
-      const ytd = calculateYTDTotals(ytdSlips, slip.cycleKey, {
-        totalEarnings: slip.totalEarnings,
-        withholdingTax: slip.withholdingTax,
-        ssoAmount: slip.ssoAmount,
-      });
+      const [ytdSlips, { cert, hasTaxCertDoc }] = await Promise.all([
+        fetchEmployeeYearConfirmedSlips(slip.employeeId, year),
+        fetchEmployeeTaxCertOpening(year, slip.employeeId),
+      ]);
+      const ytd = calculateYTDTotals(
+        ytdSlips,
+        slip.cycleKey,
+        {
+          totalEarnings: slip.totalEarnings,
+          withholdingTax: slip.withholdingTax,
+          ssoAmount: slip.ssoAmount,
+        },
+        cert
+      );
+      if (!hasTaxCertDoc) {
+        setStatusNotice({
+          type: 'error',
+          message: 'ยังไม่ได้กรอกยอดยกมา ยอดสะสมอาจไม่ครบ',
+        });
+      }
       setPreviewSlipData({
         slip,
         employeeUsername,
+        employeeCode: profiles[slip.employeeId]?.employeeCode,
         ytdTotals: {
           ytdEarnings: ytd.ytdEarnings,
           ytdTax: ytd.ytdTax,
@@ -682,17 +731,32 @@ export function AdminPayrollDashboard() {
     setDownloadingSingleEmpId(slip.employeeId);
     try {
       const year = getYearFromCycleKey(slip.cycleKey);
-      const ytdSlips = await fetchEmployeeYearConfirmedSlips(slip.employeeId, year);
-      const ytd = calculateYTDTotals(ytdSlips, slip.cycleKey, {
-        totalEarnings: slip.totalEarnings,
-        withholdingTax: slip.withholdingTax,
-        ssoAmount: slip.ssoAmount,
-      });
+      const [ytdSlips, { cert, hasTaxCertDoc }] = await Promise.all([
+        fetchEmployeeYearConfirmedSlips(slip.employeeId, year),
+        fetchEmployeeTaxCertOpening(year, slip.employeeId),
+      ]);
+      const ytd = calculateYTDTotals(
+        ytdSlips,
+        slip.cycleKey,
+        {
+          totalEarnings: slip.totalEarnings,
+          withholdingTax: slip.withholdingTax,
+          ssoAmount: slip.ssoAmount,
+        },
+        cert
+      );
+      if (!hasTaxCertDoc) {
+        setStatusNotice({
+          type: 'error',
+          message: 'ยังไม่ได้กรอกยอดยกมา ยอดสะสมอาจไม่ครบ',
+        });
+      }
       const fullName =
         slip.snapshot?.fullName || slip.employeeName || fallbackFullName || slip.employeeId;
       setSinglePrintJob({
         slip,
         employeeUsername,
+        employeeCode: profiles[slip.employeeId]?.employeeCode,
         fullName,
         ytdTotals: {
           ytdEarnings: ytd.ytdEarnings,
@@ -723,15 +787,24 @@ export function AdminPayrollDashboard() {
       const jobs = await Promise.all(
         confirmedRows.map(async (r) => {
           const slip = r.slip!;
-          const ytdSlips = await fetchEmployeeYearConfirmedSlips(slip.employeeId, year);
-          const ytd = calculateYTDTotals(ytdSlips, slip.cycleKey, {
-            totalEarnings: slip.totalEarnings,
-            withholdingTax: slip.withholdingTax,
-            ssoAmount: slip.ssoAmount,
-          });
+          const [ytdSlips, { cert }] = await Promise.all([
+            fetchEmployeeYearConfirmedSlips(slip.employeeId, year),
+            fetchEmployeeTaxCertOpening(year, slip.employeeId),
+          ]);
+          const ytd = calculateYTDTotals(
+            ytdSlips,
+            slip.cycleKey,
+            {
+              totalEarnings: slip.totalEarnings,
+              withholdingTax: slip.withholdingTax,
+              ssoAmount: slip.ssoAmount,
+            },
+            cert
+          );
           return {
             slip,
             employeeUsername: r.emp.username || r.emp.uid,
+            employeeCode: r.profile.employeeCode,
             ytdTotals: {
               ytdEarnings: ytd.ytdEarnings,
               ytdTax: ytd.ytdTax,
@@ -1506,6 +1579,7 @@ export function AdminPayrollDashboard() {
             setPreviewSlipData({
               slip,
               employeeUsername: activeRow.emp.username || activeRow.emp.uid,
+              employeeCode: activeRow.profile.employeeCode,
               ytdTotals: ytd,
             });
           }}
@@ -1521,6 +1595,7 @@ export function AdminPayrollDashboard() {
             setSinglePrintJob({
               slip,
               employeeUsername: activeRow.emp.username || activeRow.emp.uid,
+              employeeCode: activeRow.profile.employeeCode,
               fullName,
               ytdTotals: ytd,
             });
@@ -1607,8 +1682,14 @@ export function AdminPayrollDashboard() {
         <PayslipPreviewModal
           companyName={settings.companyName || 'Thunder Cloud'}
           logoDataUrl={settings.logoDataUrl || ''}
+          legalCompanyName={settings.legalCompanyName || ''}
+          companyTaxId={settings.companyTaxId || ''}
+          companyAddress={settings.companyAddress || ''}
+          signerName={settings.signerName || ''}
+          signatureDataUrl={settings.signatureDataUrl || ''}
           slip={previewSlipData.slip}
           employeeUsername={previewSlipData.employeeUsername}
+          employeeCode={previewSlipData.employeeCode}
           ytdTotals={previewSlipData.ytdTotals}
           isHrUnlocked={isHrUnlocked}
           onClose={() => setPreviewSlipData(null)}
@@ -1631,8 +1712,14 @@ export function AdminPayrollDashboard() {
             ref={singlePrintRef}
             companyName={settings.companyName || 'Thunder Cloud'}
             logoDataUrl={settings.logoDataUrl || ''}
+            legalCompanyName={settings.legalCompanyName || ''}
+            companyTaxId={settings.companyTaxId || ''}
+            companyAddress={settings.companyAddress || ''}
+            signerName={settings.signerName || ''}
+            signatureDataUrl={settings.signatureDataUrl || ''}
             slip={singlePrintJob.slip}
             employeeUsername={singlePrintJob.employeeUsername}
+            employeeCode={singlePrintJob.employeeCode}
             ytdTotals={singlePrintJob.ytdTotals}
           />
         </div>
@@ -1656,8 +1743,14 @@ export function AdminPayrollDashboard() {
               <PayslipDocument
                 companyName={settings.companyName || 'Thunder Cloud'}
                 logoDataUrl={settings.logoDataUrl || ''}
+                legalCompanyName={settings.legalCompanyName || ''}
+                companyTaxId={settings.companyTaxId || ''}
+                companyAddress={settings.companyAddress || ''}
+                signerName={settings.signerName || ''}
+                signatureDataUrl={settings.signatureDataUrl || ''}
                 slip={job.slip}
                 employeeUsername={job.employeeUsername}
+                employeeCode={job.employeeCode}
                 ytdTotals={job.ytdTotals}
               />
             </div>
@@ -1686,6 +1779,9 @@ function PayrollSettingsModal({
   onSave: (settings: PayrollSettingsDoc) => Promise<void>;
 }) {
   const [companyName, setCompanyName] = useState(initialSettings.companyName || 'Thunder Cloud');
+  const [employeeCodePrefix, setEmployeeCodePrefix] = useState(
+    initialSettings.employeeCodePrefix || 'TDE'
+  );
   const [logoDataUrl, setLogoDataUrl] = useState<string>(initialSettings.logoDataUrl || '');
   const [logoSizeBytes, setLogoSizeBytes] = useState<number>(0);
   const [logoWarning, setLogoWarning] = useState<string | null>(null);
@@ -2065,6 +2161,7 @@ function PayrollSettingsModal({
       const nextDoc: PayrollSettingsDoc = {
         ...initialSettings,
         companyName: companyName.trim() || 'Thunder Cloud',
+        employeeCodePrefix: employeeCodePrefix.trim() || 'TDE',
         logoDataUrl: logoDataUrl || '',
         legalCompanyName: legalCompanyName.trim(),
         companyAddress: companyAddress.trim(),
@@ -2115,19 +2212,34 @@ function PayrollSettingsModal({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-          {/* 1. Company Name & Company Logo */}
+          {/* 1. Company Name, Employee Code Prefix & Company Logo */}
           <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-3">
-            <div className="space-y-2">
-              <label className="block font-bold text-slate-800 dark:text-slate-200">
-                1. ชื่อบริษัท (แสดงบนสลิปเงินเดือน)
-              </label>
-              <input
-                type="text"
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                placeholder="Thunder Cloud"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2 space-y-2">
+                <label className="block font-bold text-slate-800 dark:text-slate-200">
+                  1. ชื่อบริษัท (แสดงบนสลิปเงินเดือน)
+                </label>
+                <input
+                  type="text"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="Thunder Cloud"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="block font-bold text-slate-800 dark:text-slate-200">
+                  รหัสนำหน้าพนักงาน (`employeeCodePrefix`)
+                </label>
+                <input
+                  type="text"
+                  value={employeeCodePrefix}
+                  onChange={(e) => setEmployeeCodePrefix(e.target.value)}
+                  placeholder="TDE"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono font-bold text-slate-900 dark:text-white"
+                />
+              </div>
             </div>
 
             {/* ช่องโลโก้บริษัท */}
@@ -2752,10 +2864,12 @@ function EmployeePayrollSlipModal({
     initialRowData?.slip || null
   );
   const [yearConfirmedSlips, setYearConfirmedSlips] = useState<PayrollSlip[]>([]);
+  const [taxCertOpening, setTaxCertOpening] = useState<TaxCertificateDoc | null>(null);
+  const [hasTaxCertDoc, setHasTaxCertDoc] = useState<boolean>(true);
 
   // Form inputs (live calculation while typing)
   const [payDate, setPayDate] = useState<string>(
-    initialRowData?.slip?.payDate || defaultPayDate || `${cycleKey}-25`
+    initialRowData?.slip?.payDate || defaultPayDate || getDefaultPayDate(cycleKey)
   );
   const [withholdingTaxStr, setWithholdingTaxStr] = useState<string>(
     initialRowData?.slip?.withholdingTax ? String(initialRowData.slip.withholdingTax) : '0'
@@ -2767,7 +2881,36 @@ function EmployeePayrollSlipModal({
     });
     return map;
   });
+  const [itemPaidDates, setItemPaidDates] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    initialRowData?.slip?.items?.forEach((it) => {
+      if (it.paidDate) {
+        map[it.id] = it.paidDate;
+      }
+    });
+    return map;
+  });
   const [remark, setRemark] = useState<string>(initialRowData?.slip?.remark || '');
+  const [leavePersonalStr, setLeavePersonalStr] = useState<string>(
+    initialRowData?.slip?.leaveDays?.personal !== undefined
+      ? String(initialRowData.slip.leaveDays.personal)
+      : ''
+  );
+  const [leaveSickStr, setLeaveSickStr] = useState<string>(
+    initialRowData?.slip?.leaveDays?.sick !== undefined
+      ? String(initialRowData.slip.leaveDays.sick)
+      : ''
+  );
+  const [leaveVacationStr, setLeaveVacationStr] = useState<string>(
+    initialRowData?.slip?.leaveDays?.vacation !== undefined
+      ? String(initialRowData.slip.leaveDays.vacation)
+      : ''
+  );
+  const [leaveOtherStr, setLeaveOtherStr] = useState<string>(
+    initialRowData?.slip?.leaveDays?.other !== undefined
+      ? String(initialRowData.slip.leaveDays.other)
+      : ''
+  );
 
   // Bank account masking toggle
   const [showFullBankAccount, setShowFullBankAccount] = useState<boolean>(false);
@@ -2789,12 +2932,26 @@ function EmployeePayrollSlipModal({
       setLoadError(null);
       try {
         const fallbackName = profile.fullName || employee.name;
-        const [priv, slip, ot, adv, ytdSlips] = await Promise.all([
+        const loadTaxCertPromise = (async () => {
+          try {
+            const snap = await getDoc(doc(db, 'tax_certificates', `${year}_${employee.uid}`));
+            if (snap.exists()) {
+              return { cert: snap.data() as TaxCertificateDoc, exists: true };
+            }
+            return { cert: null, exists: false };
+          } catch (e) {
+            console.warn(`Could not fetch tax_certificates/${year}_${employee.uid}:`, e);
+            return { cert: null, exists: false };
+          }
+        })();
+
+        const [priv, slip, ot, adv, ytdSlips, taxCertResult] = await Promise.all([
           fetchHRPrivateEmployee(employee.uid, fallbackName),
           fetchPayrollSlip(cycleKey, employee.uid),
           fetchEmployeeCycleApprovedOT(employee.uid, cycleKey),
           fetchEmployeeCycleApprovedAdvance(employee.uid, cycleKey),
           fetchEmployeeYearConfirmedSlips(employee.uid, year),
+          loadTaxCertPromise,
         ]);
 
         if (isCancelled) return;
@@ -2803,16 +2960,40 @@ function EmployeePayrollSlipModal({
         setOtHours(ot);
         setApprovedAdvance(adv);
         setYearConfirmedSlips(ytdSlips);
+        setTaxCertOpening(taxCertResult.cert);
+        setHasTaxCertDoc(taxCertResult.exists);
 
         if (slip) {
-          setPayDate(slip.payDate || defaultPayDate || `${cycleKey}-25`);
+          setPayDate(slip.payDate || defaultPayDate || getDefaultPayDate(cycleKey));
           setWithholdingTaxStr(String(slip.withholdingTax ?? 0));
           const map: Record<string, string> = {};
+          const dateMap: Record<string, string> = {};
           slip.items?.forEach((it) => {
             map[it.id] = String(it.amount ?? 0);
+            if (it.paidDate) {
+              dateMap[it.id] = it.paidDate;
+            }
           });
           setItemAmounts(map);
+          setItemPaidDates(dateMap);
           setRemark(slip.remark || '');
+          setLeavePersonalStr(
+            slip.leaveDays?.personal !== undefined ? String(slip.leaveDays.personal) : ''
+          );
+          setLeaveSickStr(
+            slip.leaveDays?.sick !== undefined ? String(slip.leaveDays.sick) : ''
+          );
+          setLeaveVacationStr(
+            slip.leaveDays?.vacation !== undefined ? String(slip.leaveDays.vacation) : ''
+          );
+          setLeaveOtherStr(
+            slip.leaveDays?.other !== undefined ? String(slip.leaveDays.other) : ''
+          );
+        } else {
+          setLeavePersonalStr('');
+          setLeaveSickStr('');
+          setLeaveVacationStr('');
+          setLeaveOtherStr('');
         }
       } catch (err) {
         console.error('Error loading employee slip modal data:', err);
@@ -2869,13 +3050,17 @@ function EmployeePayrollSlipModal({
   const liveCalc = useMemo(() => {
     if (!privateData) return null;
 
-    const slipItems: PayrollSlipItem[] = effectivePayItems.map((def) => ({
-      id: def.id,
-      name: def.name,
-      nameEn: def.nameEn,
-      type: def.type,
-      amount: round2(Math.max(0, parseFloat(itemAmounts[def.id] || '0') || 0)),
-    }));
+    const slipItems: PayrollSlipItem[] = effectivePayItems.map((def) => {
+      const rawPaidDate = def.type === 'earning' ? (itemPaidDates[def.id] || '').trim() : '';
+      return {
+        id: def.id,
+        name: def.name,
+        nameEn: def.nameEn,
+        type: def.type,
+        amount: round2(Math.max(0, parseFloat(itemAmounts[def.id] || '0') || 0)),
+        ...(rawPaidDate ? { paidDate: rawPaidDate } : {}),
+      };
+    });
 
     return calculatePayrollSlipValues({
       privateData,
@@ -2885,7 +3070,16 @@ function EmployeePayrollSlipModal({
       withholdingTax: round2(Math.max(0, parseFloat(withholdingTaxStr || '0') || 0)),
       items: slipItems,
     });
-  }, [privateData, otHours, settings, approvedAdvance, withholdingTaxStr, effectivePayItems, itemAmounts]);
+  }, [
+    privateData,
+    otHours,
+    settings,
+    approvedAdvance,
+    withholdingTaxStr,
+    effectivePayItems,
+    itemAmounts,
+    itemPaidDates,
+  ]);
 
   // Displayed values: if confirmed, show the locked confirmed values; otherwise show liveCalc
   const displayedValues = useMemo(() => {
@@ -2907,34 +3101,44 @@ function EmployeePayrollSlipModal({
     return liveCalc;
   }, [isConfirmed, existingSlip, liveCalc]);
 
-  // YTD Totals (including this cycle's slip!)
+  // YTD Totals (including opening balance + confirmed slips before this cycle + this cycle's slip!)
   const ytdTotals = useMemo(() => {
     if (!displayedValues) {
       return { ytdEarnings: 0, ytdTax: 0, ytdSso: 0, previousConfirmedCount: 0 };
     }
-    return calculateYTDTotals(yearConfirmedSlips, cycleKey, {
-      totalEarnings: displayedValues.totalEarnings,
-      withholdingTax: displayedValues.withholdingTax,
-      ssoAmount: displayedValues.ssoAmount,
-    });
-  }, [yearConfirmedSlips, cycleKey, displayedValues]);
+    return calculateYTDTotals(
+      yearConfirmedSlips,
+      cycleKey,
+      {
+        totalEarnings: displayedValues.totalEarnings,
+        withholdingTax: displayedValues.withholdingTax,
+        ssoAmount: displayedValues.ssoAmount,
+      },
+      taxCertOpening
+    );
+  }, [yearConfirmedSlips, cycleKey, displayedValues, taxCertOpening]);
 
   // YTD Totals computed strictly from stored existingSlip in payroll_slips (no recalculation when printing/previewing)
   const storedSlipYtdTotals = useMemo<PayslipYTDInfo>(() => {
     if (!existingSlip) {
       return { ytdEarnings: 0, ytdTax: 0, ytdSso: 0 };
     }
-    const ytd = calculateYTDTotals(yearConfirmedSlips, existingSlip.cycleKey, {
-      totalEarnings: existingSlip.totalEarnings,
-      withholdingTax: existingSlip.withholdingTax,
-      ssoAmount: existingSlip.ssoAmount,
-    });
+    const ytd = calculateYTDTotals(
+      yearConfirmedSlips,
+      existingSlip.cycleKey,
+      {
+        totalEarnings: existingSlip.totalEarnings,
+        withholdingTax: existingSlip.withholdingTax,
+        ssoAmount: existingSlip.ssoAmount,
+      },
+      taxCertOpening
+    );
     return {
       ytdEarnings: ytd.ytdEarnings,
       ytdTax: ytd.ytdTax,
       ytdSso: ytd.ytdSso,
     };
-  }, [yearConfirmedSlips, existingSlip]);
+  }, [yearConfirmedSlips, existingSlip, taxCertOpening]);
 
   const handleSave = async (targetStatus: 'draft' | 'confirmed') => {
     if (readOnly || loading || loadError || !liveCalc || !privateData || !multipliersReady) return;
@@ -2942,6 +3146,39 @@ function EmployeePayrollSlipModal({
       setActionError('ไม่สามารถยืนยันสลิปได้ เนื่องจากพนักงานยังไม่มีข้อมูลเงินเดือนในข้อมูลลับ HR');
       return;
     }
+
+    const parseLeaveVal = (raw: string): number | undefined => {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) return undefined;
+      const n = Number(trimmed);
+      if (!Number.isFinite(n) || n < 0) return undefined;
+      return round2(n);
+    };
+
+    const hasNegativeLeave = [
+      leavePersonalStr,
+      leaveSickStr,
+      leaveVacationStr,
+      leaveOtherStr,
+    ].some((raw) => {
+      const trimmed = (raw || '').trim();
+      return trimmed !== '' && Number(trimmed) < 0;
+    });
+
+    if (hasNegativeLeave) {
+      setActionError('จำนวนวันลาห้ามติดลบ กรุณาตรวจสอบช่องรายการลา');
+      return;
+    }
+
+    const leaveDaysObj: Record<string, number> = {};
+    const pVal = parseLeaveVal(leavePersonalStr);
+    const sVal = parseLeaveVal(leaveSickStr);
+    const vVal = parseLeaveVal(leaveVacationStr);
+    const oVal = parseLeaveVal(leaveOtherStr);
+    if (pVal !== undefined) leaveDaysObj.personal = pVal;
+    if (sVal !== undefined) leaveDaysObj.sick = sVal;
+    if (vVal !== undefined) leaveDaysObj.vacation = vVal;
+    if (oVal !== undefined) leaveDaysObj.other = oVal;
 
     setSavingAction(targetStatus);
     setActionError(null);
@@ -2955,10 +3192,10 @@ function EmployeePayrollSlipModal({
         accountName: privateData.accountName || profile.fullName || employee.name,
       };
 
-      const saved = await savePayrollSlip({
+      const savedBase = await savePayrollSlip({
         employeeId: employee.uid,
         cycleKey,
-        payDate: payDate || `${cycleKey}-25`,
+        payDate: payDate || getDefaultPayDate(cycleKey),
         status: targetStatus,
         calc: liveCalc,
         remark,
@@ -2967,12 +3204,26 @@ function EmployeePayrollSlipModal({
         existingSlip,
       });
 
+      const docId = savedBase.id || `${cycleKey}_${employee.uid}`;
+      const finalSaved: PayrollSlip = {
+        ...savedBase,
+        ...(Object.keys(leaveDaysObj).length > 0 ? { leaveDays: leaveDaysObj } : {}),
+      };
+
+      if (Object.keys(leaveDaysObj).length > 0) {
+        await setDoc(
+          doc(db, 'payroll_slips', docId),
+          { leaveDays: leaveDaysObj },
+          { merge: true }
+        );
+      }
+
       const usedItemIds = liveCalc.items
         .filter((it) => it.amount > 0)
         .map((it) => it.id);
 
-      setExistingSlip(saved);
-      await onSavedSlip(saved, usedItemIds);
+      setExistingSlip(finalSaved);
+      await onSavedSlip(finalSaved, usedItemIds);
     } catch (err) {
       console.error('Error saving payroll slip:', err);
       setActionError('บันทึกสลิปเงินเดือนไม่สำเร็จ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง');
@@ -3322,17 +3573,18 @@ function EmployeePayrollSlipModal({
                 {/* Editable Earning PayItems */}
                 <div className="space-y-2 pt-1">
                   <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                    รายการเงินได้เพิ่มเติม (กรอกจำนวนเงิน)
+                    รายการเงินได้เพิ่มเติม (กรอกจำนวนเงิน และวันที่โอนถ้าจ่ายแยกวัน)
                   </div>
                   {effectivePayItems
                     .filter((it) => it.type === 'earning')
                     .map((item) => {
-                      const confirmedVal =
-                        existingSlip?.items?.find((i) => i.id === item.id)?.amount ?? 0;
+                      const confirmedItem = existingSlip?.items?.find((i) => i.id === item.id);
+                      const confirmedVal = confirmedItem?.amount ?? 0;
+                      const confirmedPaidDateLabel = formatPaidDateShort(confirmedItem?.paidDate);
                       return (
                         <div
                           key={item.id}
-                          className="flex items-center justify-between gap-3 py-1"
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-1.5 border-b border-emerald-100/60 dark:border-emerald-900/30 last:border-b-0"
                         >
                           <div className="min-w-0">
                             <span className="font-semibold text-slate-800 dark:text-slate-200">
@@ -3345,24 +3597,52 @@ function EmployeePayrollSlipModal({
                             )}
                           </div>
                           {isConfirmed ? (
-                            <span className="font-mono font-bold text-slate-900 dark:text-white">
-                              {fmtMoney(confirmedVal)}
-                            </span>
+                            <div className="flex items-center justify-end gap-2">
+                              {confirmedPaidDateLabel && (
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  ({confirmedPaidDateLabel})
+                                </span>
+                              )}
+                              <span className="font-mono font-bold text-slate-900 dark:text-white">
+                                {fmtMoney(confirmedVal)}
+                              </span>
+                            </div>
                           ) : (
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              value={itemAmounts[item.id] ?? ''}
-                              onChange={(e) =>
-                                setItemAmounts((prev) => ({
-                                  ...prev,
-                                  [item.id]: e.target.value,
-                                }))
-                              }
-                              placeholder="0.00"
-                              className="w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono font-bold text-slate-900 dark:text-white"
-                            />
+                            <div className="flex items-center justify-end gap-2 flex-wrap sm:flex-nowrap">
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                  วันที่โอน
+                                </span>
+                                <input
+                                  type="date"
+                                  disabled={readOnly}
+                                  value={itemPaidDates[item.id] ?? ''}
+                                  onChange={(e) =>
+                                    setItemPaidDates((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  title="วันที่โอน (เว้นว่างได้)"
+                                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] text-slate-700 dark:text-slate-200"
+                                />
+                              </div>
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                disabled={readOnly}
+                                value={itemAmounts[item.id] ?? ''}
+                                onChange={(e) =>
+                                  setItemAmounts((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="0.00"
+                                className="w-28 sm:w-32 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono font-bold text-slate-900 dark:text-white"
+                              />
+                            </div>
                           )}
                         </div>
                       );
@@ -3519,14 +3799,21 @@ function EmployeePayrollSlipModal({
 
               {/* YTD Accumulated Totals Card */}
               <div className="lg:col-span-7 p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-1">
                   <span className="font-bold text-slate-800 dark:text-slate-200">
-                    ยอดสะสมทั้งปี ค.ศ. {year} (รวมสลิปที่ยืนยันแล้วในปี {year} + สลิปรอบนี้)
+                    ยอดสะสมทั้งปี ค.ศ. {year} (ยอดยกมา + สลิปยืนยันก่อนหน้า + สลิปรอบนี้)
                   </span>
                   <span className="text-[10px] text-slate-400">
                     สลิปยืนยันก่อนหน้า {ytdTotals.previousConfirmedCount} งวด + งวดนี้
                   </span>
                 </div>
+
+                {!hasTaxCertDoc && (
+                  <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>ยังไม่ได้กรอกยอดยกมา ยอดสะสมอาจไม่ครบ</span>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-3 gap-2.5 mt-2 tabular-nums">
                   <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
@@ -3549,6 +3836,100 @@ function EmployeePayrollSlipModal({
                       {fmtMoney(ytdTotals.ytdSso)}
                     </div>
                   </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Leave Days Box: รายการลา (วัน) */}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <div className="font-bold text-slate-800 dark:text-slate-200">
+                  รายการลา (วัน)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  ข้อมูลแสดงในสลิปอย่างเดียว ไม่นำไปคำนวณเงิน (รองรับทศนิยม เช่น 0.5 เว้นว่างได้)
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    ลากิจ
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    disabled={isConfirmed || readOnly}
+                    value={leavePersonalStr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.startsWith('-')) return;
+                      setLeavePersonalStr(val);
+                    }}
+                    placeholder="-"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono font-bold text-slate-900 dark:text-white disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    ลาป่วย
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    disabled={isConfirmed || readOnly}
+                    value={leaveSickStr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.startsWith('-')) return;
+                      setLeaveSickStr(val);
+                    }}
+                    placeholder="-"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono font-bold text-slate-900 dark:text-white disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    ลาพักร้อน
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    disabled={isConfirmed || readOnly}
+                    value={leaveVacationStr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.startsWith('-')) return;
+                      setLeaveVacationStr(val);
+                    }}
+                    placeholder="-"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono font-bold text-slate-900 dark:text-white disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    ลาอื่นๆ
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    disabled={isConfirmed || readOnly}
+                    value={leaveOtherStr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.startsWith('-')) return;
+                      setLeaveOtherStr(val);
+                    }}
+                    placeholder="-"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono font-bold text-slate-900 dark:text-white disabled:opacity-60"
+                  />
                 </div>
               </div>
             </div>
@@ -3946,16 +4327,28 @@ function PayrollAdminUnlockModal({
 function PayslipPreviewModal({
   companyName,
   logoDataUrl,
+  legalCompanyName,
+  companyTaxId,
+  companyAddress,
+  signerName,
+  signatureDataUrl,
   slip,
   employeeUsername,
+  employeeCode,
   ytdTotals,
   isHrUnlocked,
   onClose,
 }: {
   companyName: string;
   logoDataUrl?: string;
+  legalCompanyName?: string;
+  companyTaxId?: string;
+  companyAddress?: string;
+  signerName?: string;
+  signatureDataUrl?: string;
   slip: PayrollSlip;
   employeeUsername?: string;
+  employeeCode?: string;
   ytdTotals: PayslipYTDInfo;
   isHrUnlocked: boolean;
   onClose: () => void;
@@ -4048,8 +4441,14 @@ function PayslipPreviewModal({
               ref={docRef}
               companyName={companyName}
               logoDataUrl={logoDataUrl}
+              legalCompanyName={legalCompanyName}
+              companyTaxId={companyTaxId}
+              companyAddress={companyAddress}
+              signerName={signerName}
+              signatureDataUrl={signatureDataUrl}
               slip={slip}
               employeeUsername={employeeUsername}
+              employeeCode={employeeCode}
               ytdTotals={ytdTotals}
             />
           </div>
@@ -6157,6 +6556,9 @@ function TaxCertificate50TawiSection({
                         placeholder="หมายเหตุยอดยกมา (ถ้ามี)"
                         className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-600 dark:text-slate-300"
                       />
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                        ใช้คำนวณยอดสะสมในสลิปเงินเดือนด้วย
+                      </div>
                     </td>
 
                     {/* รวมเงินได้ทั้งปี */}
