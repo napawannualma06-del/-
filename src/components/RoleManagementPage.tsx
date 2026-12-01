@@ -94,6 +94,65 @@ export function formatRoleLabel(role: string): string {
   return role || '-';
 }
 
+/**
+ * UI-only wrapper สำหรับตารางรายชื่อสิทธิ์เพื่อแสดงเงาจางที่ขอบขวาเมื่อเลื่อนแนวนอนได้
+ */
+function RoleTableScrollWrapper({ children }: { children: React.ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = useState({
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const canScrollLeft = el.scrollLeft > 2;
+    const canScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setScrollState((prev) =>
+      prev.canScrollLeft === canScrollLeft && prev.canScrollRight === canScrollRight
+        ? prev
+        : { canScrollLeft, canScrollRight }
+    );
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    updateScrollState();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollState) : null;
+    if (ro) {
+      ro.observe(el);
+      if (el.firstElementChild) {
+        ro.observe(el.firstElementChild);
+      }
+    }
+    window.addEventListener('resize', updateScrollState);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [updateScrollState]);
+
+  return (
+    <div
+      className="group/scroll relative border border-zinc-200 dark:border-zinc-800 rounded-xl overflow-hidden"
+      data-can-scroll-left={scrollState.canScrollLeft ? 'true' : 'false'}
+      data-can-scroll-right={scrollState.canScrollRight ? 'true' : 'false'}
+    >
+      <div ref={scrollRef} onScroll={updateScrollState} className="overflow-x-auto">
+        {children}
+      </div>
+      {scrollState.canScrollRight && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 bottom-0 right-0 z-20 w-8 bg-gradient-to-l from-zinc-900/15 via-zinc-900/5 to-transparent dark:from-black/55 dark:via-black/20 dark:to-transparent md:hidden"
+        />
+      )}
+    </div>
+  );
+}
+
 export function RoleManagementPage() {
   const { user, registeredUsers, fetchRegisteredUsers } = useStore();
   const {
@@ -1664,16 +1723,20 @@ export function RoleManagementPage() {
               </div>
             </div>
 
-            <div className="overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-xl">
+            <RoleTableScrollWrapper>
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-zinc-50 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-                    <th className="py-3 px-4">ชื่อพนักงาน / ผู้ใช้</th>
-                    <th className="py-3 px-4">Gmail (ปิดบางส่วน)</th>
-                    <th className="py-3 px-4">ประเภทบัญชี</th>
-                    <th className="py-3 px-4">สิทธิ์ปัจจุบัน</th>
-                    <th className="py-3 px-4">เลือกสิทธิ์</th>
-                    <th className="py-3 px-4 text-right">การจัดการ</th>
+                  <tr className="bg-zinc-50 dark:bg-zinc-800 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                    <th className="sticky left-0 z-10 bg-zinc-50 dark:bg-zinc-800 py-3 px-3 whitespace-nowrap group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                      ชื่อพนักงาน / ผู้ใช้
+                    </th>
+                    <th className="py-3 px-3 whitespace-nowrap">Gmail (ปิดบางส่วน)</th>
+                    <th className="py-3 px-3 whitespace-nowrap">ประเภทบัญชี</th>
+                    <th className="py-3 px-3 whitespace-nowrap">สิทธิ์ปัจจุบัน</th>
+                    <th className="py-3 px-3 whitespace-nowrap">เลือกสิทธิ์</th>
+                    <th className="md:sticky md:right-0 md:z-10 bg-zinc-50 dark:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                      การจัดการ
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
@@ -1704,51 +1767,51 @@ export function RoleManagementPage() {
                       return (
                         <tr
                           key={row.email}
-                          className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors"
+                          className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors group"
                         >
-                          <td className="py-3 px-4">
-                            <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          <td className="sticky left-0 z-10 bg-white dark:bg-zinc-900 group-hover:bg-zinc-50 dark:group-hover:bg-zinc-800 py-3 px-3 max-w-[160px] sm:max-w-[230px] transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
                               {row.displayName}
                             </div>
                             {row.position && (
-                              <div className="text-xs text-zinc-500 dark:text-zinc-400">
+                              <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                                 {row.position}
                               </div>
                             )}
                           </td>
 
-                          <td className="py-3 px-4 font-mono text-xs text-zinc-700 dark:text-zinc-300">
+                          <td className="py-3 px-3 font-mono text-xs text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
                             {maskEmailForDisplay(row.email)}
                           </td>
 
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-3 whitespace-nowrap">
                             {row.isLinkedEmployee ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800 whitespace-nowrap">
                                 ผูกกับพนักงานแล้ว
                               </span>
                             ) : (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700 whitespace-nowrap">
                                 บัญชีสิทธิ์เฉพาะ (user_roles)
                               </span>
                             )}
                           </td>
 
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-3 whitespace-nowrap">
                             <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border ${getRoleBadgeStyle(
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${getRoleBadgeStyle(
                                 row.currentRole
                               )}`}
                             >
                               {SYSTEM_ROLE_LABELS[row.currentRole]}
                             </span>
                             {!row.hasUserRoleDoc && (
-                              <span className="ml-1.5 text-[11px] text-zinc-400">
+                              <span className="ml-1.5 text-[11px] text-zinc-400 whitespace-nowrap">
                                 (ค่าเริ่มต้น)
                               </span>
                             )}
                           </td>
 
-                          <td className="py-3 px-4">
+                          <td className="py-3 px-3">
                             <select
                               value={draftRole}
                               disabled={isBusy || isSelf || isPrimaryAdmin}
@@ -1758,7 +1821,7 @@ export function RoleManagementPage() {
                                   [row.email]: e.target.value as SystemRole,
                                 }))
                               }
-                              className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-50"
+                              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-800 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-50"
                             >
                               {VALID_SYSTEM_ROLES.map((r) => (
                                 <option key={r} value={r}>
@@ -1773,17 +1836,17 @@ export function RoleManagementPage() {
                             )}
                           </td>
 
-                          <td className="py-3 px-4 text-right">
+                          <td className="md:sticky md:right-0 md:z-10 bg-white dark:bg-zinc-900 group-hover:bg-zinc-50 dark:group-hover:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap transition-colors group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                             {isSelf ? (
-                              <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                              <span className="text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">
                                 บัญชีของคุณ (ห้ามแก้สิทธิ์ตัวเอง)
                               </span>
                             ) : isPrimaryAdmin ? (
-                              <span className="text-xs font-medium text-purple-600 dark:text-purple-400">
+                              <span className="text-xs font-medium text-purple-600 dark:text-purple-400 whitespace-nowrap">
                                 แอดมินหลัก (ห้ามแก้ไข/ลบ)
                               </span>
                             ) : (
-                              <div className="inline-flex items-center justify-end gap-2">
+                              <div className="inline-flex items-center justify-end gap-2 flex-nowrap whitespace-nowrap">
                                 <button
                                   type="button"
                                   disabled={
@@ -1792,9 +1855,9 @@ export function RoleManagementPage() {
                                     wouldDropBelowMinSuper
                                   }
                                   onClick={() => handleSaveRole(row)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white shadow-sm transition-colors disabled:opacity-40"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-700 text-white shadow-sm transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
                                 >
-                                  <Save className="w-3.5 h-3.5" />
+                                  <Save className="w-3.5 h-3.5 shrink-0" />
                                   <span>บันทึก</span>
                                 </button>
 
@@ -1807,9 +1870,9 @@ export function RoleManagementPage() {
                                     }
                                     onClick={() => handleRevokeRole(row)}
                                     title="ถอนสิทธิ์"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors disabled:opacity-40"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
                                     <span>ถอนสิทธิ์</span>
                                   </button>
                                 )}
@@ -1822,7 +1885,7 @@ export function RoleManagementPage() {
                   )}
                 </tbody>
               </table>
-            </div>
+            </RoleTableScrollWrapper>
           </div>
         </div>
       ) : activeTab === 'audit' ? (

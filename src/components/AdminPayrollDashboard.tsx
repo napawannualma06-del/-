@@ -114,6 +114,83 @@ interface EmployeeRowComputedData {
   slip: PayrollSlip | null;
 }
 
+/**
+ * UI-only wrapper สำหรับตารางที่อาจเลื่อนแนวนอนได้:
+ * ตรวจจับสถานะการเลื่อนซ้าย/ขวาเพื่อแสดงเงาจางที่ขอบตารางและขอบคอลัมน์ sticky
+ */
+function ScrollableTableContainer({
+  children,
+  className,
+  scrollClassName,
+  hasRightSticky = false,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  scrollClassName?: string;
+  hasRightSticky?: boolean;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollState, setScrollState] = useState({
+    canScrollLeft: false,
+    canScrollRight: false,
+  });
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const canScrollLeft = el.scrollLeft > 2;
+    const canScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setScrollState((prev) =>
+      prev.canScrollLeft === canScrollLeft && prev.canScrollRight === canScrollRight
+        ? prev
+        : { canScrollLeft, canScrollRight }
+    );
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    updateScrollState();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScrollState) : null;
+    if (ro) {
+      ro.observe(el);
+      if (el.firstElementChild) {
+        ro.observe(el.firstElementChild);
+      }
+    }
+    window.addEventListener('resize', updateScrollState);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [updateScrollState]);
+
+  return (
+    <div
+      className={clsx('group/scroll relative', className)}
+      data-can-scroll-left={scrollState.canScrollLeft ? 'true' : 'false'}
+      data-can-scroll-right={scrollState.canScrollRight ? 'true' : 'false'}
+    >
+      <div
+        ref={scrollRef}
+        onScroll={updateScrollState}
+        className={clsx(scrollClassName || 'overflow-x-auto')}
+      >
+        {children}
+      </div>
+      {scrollState.canScrollRight && (
+        <div
+          aria-hidden="true"
+          className={clsx(
+            'pointer-events-none absolute top-0 bottom-0 right-0 z-20 w-8 bg-gradient-to-l from-slate-900/15 via-slate-900/5 to-transparent dark:from-black/55 dark:via-black/20 dark:to-transparent transition-opacity',
+            hasRightSticky && 'md:hidden'
+          )}
+        />
+      )}
+    </div>
+  );
+}
+
 export function AdminPayrollDashboard() {
   const { user, registeredUsers } = useStore();
   const {
@@ -1324,18 +1401,22 @@ export function AdminPayrollDashboard() {
               ไม่พบรายชื่อพนักงานตามเงื่อนไขที่ค้นหา
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <ScrollableTableContainer hasRightSticky>
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-bold">
-                    <th className="px-4 py-3 text-left min-w-[210px]">ชื่อพนักงาน</th>
-                    <th className="px-3 py-3 text-right min-w-[115px]">เงินเดือน</th>
-                    <th className="px-3 py-3 text-right min-w-[115px]">OT</th>
-                    <th className="px-3 py-3 text-right min-w-[115px]">รวมเงินได้</th>
-                    <th className="px-3 py-3 text-right min-w-[115px]">รวมหัก</th>
-                    <th className="px-3 py-3 text-right min-w-[125px]">สุทธิ</th>
-                    <th className="px-3 py-3 text-center min-w-[120px]">สถานะ</th>
-                    <th className="px-4 py-3 text-right min-w-[140px]">จัดการ / PDF</th>
+                  <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-bold">
+                    <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-800 px-3 py-3 text-left min-w-[140px] max-w-[165px] sm:min-w-[180px] sm:max-w-[230px] whitespace-nowrap group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                      ชื่อพนักงาน
+                    </th>
+                    <th className="px-2 py-3 text-right min-w-[84px] whitespace-nowrap">เงินเดือน</th>
+                    <th className="px-2 py-3 text-right min-w-[78px] whitespace-nowrap">OT</th>
+                    <th className="px-2 py-3 text-right min-w-[88px] whitespace-nowrap">รวมเงินได้</th>
+                    <th className="px-2 py-3 text-right min-w-[80px] whitespace-nowrap">รวมหัก</th>
+                    <th className="px-2 py-3 text-right min-w-[92px] whitespace-nowrap">สุทธิ</th>
+                    <th className="px-2 py-3 text-center min-w-[90px] whitespace-nowrap">สถานะ</th>
+                    <th className="md:sticky md:right-0 md:z-10 bg-slate-50 dark:bg-slate-800 px-3 py-3 text-right min-w-[215px] whitespace-nowrap group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                      จัดการ / PDF
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
@@ -1367,8 +1448,8 @@ export function AdminPayrollDashboard() {
                         className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition cursor-pointer group"
                       >
                         {/* ชื่อพนักงาน */}
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2.5">
+                        <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-indigo-50 dark:group-hover:bg-slate-800 px-3 py-3 max-w-[165px] sm:max-w-[230px] transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                          <div className="flex items-center gap-2">
                             <AnimalAvatar
                               avatarEmoji={emp.avatarEmoji}
                               identifier={emp.username || emp.uid}
@@ -1377,9 +1458,9 @@ export function AdminPayrollDashboard() {
                             />
                             <div className="min-w-0">
                               <div className="font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition truncate flex items-center gap-1.5">
-                                <span>{profile.fullName || emp.name}</span>
+                                <span className="truncate">{profile.fullName || emp.name}</span>
                                 {profile.nickname && (
-                                  <span className="text-[11px] font-normal text-slate-400">
+                                  <span className="text-[11px] font-normal text-slate-400 shrink-0">
                                     ({profile.nickname})
                                   </span>
                                 )}
@@ -1398,7 +1479,7 @@ export function AdminPayrollDashboard() {
                         </td>
 
                         {/* เงินเดือน */}
-                        <td className="px-3 py-3 text-right font-mono">
+                        <td className="px-2 py-3 text-right font-mono whitespace-nowrap">
                           {hasSalary ? (
                             <span className="font-bold text-slate-800 dark:text-slate-200">
                               {fmtMoney(salary)}
@@ -1411,7 +1492,7 @@ export function AdminPayrollDashboard() {
                         </td>
 
                         {/* OT */}
-                        <td className="px-3 py-3 text-right font-mono">
+                        <td className="px-2 py-3 text-right font-mono whitespace-nowrap">
                           {canDisplayNumbers ? (
                             <div>
                               <div className="font-semibold text-indigo-600 dark:text-indigo-400">
@@ -1431,7 +1512,7 @@ export function AdminPayrollDashboard() {
                         </td>
 
                         {/* รวมเงินได้ */}
-                        <td className="px-3 py-3 text-right font-mono">
+                        <td className="px-2 py-3 text-right font-mono whitespace-nowrap">
                           {canDisplayNumbers ? (
                             <span className="font-bold text-emerald-700 dark:text-emerald-400">
                               {fmtMoney(totalEarnings)}
@@ -1442,7 +1523,7 @@ export function AdminPayrollDashboard() {
                         </td>
 
                         {/* รวมหัก */}
-                        <td className="px-3 py-3 text-right font-mono">
+                        <td className="px-2 py-3 text-right font-mono whitespace-nowrap">
                           {canDisplayNumbers ? (
                             <span className="font-bold text-rose-600 dark:text-rose-400">
                               {fmtMoney(totalDeductions)}
@@ -1453,7 +1534,7 @@ export function AdminPayrollDashboard() {
                         </td>
 
                         {/* สุทธิ */}
-                        <td className="px-3 py-3 text-right font-mono">
+                        <td className="px-2 py-3 text-right font-mono whitespace-nowrap">
                           {canDisplayNumbers ? (
                             <span className="font-black text-slate-900 dark:text-white text-xs sm:text-sm">
                               {fmtMoney(netPay)}
@@ -1464,19 +1545,19 @@ export function AdminPayrollDashboard() {
                         </td>
 
                         {/* สถานะ */}
-                        <td className="px-3 py-3 text-center">
+                        <td className="px-2 py-3 text-center whitespace-nowrap">
                           {status === 'confirmed' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800">
-                              <CheckCircle2 className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 whitespace-nowrap">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
                               <span>ยืนยันแล้ว</span>
                             </span>
                           ) : status === 'draft' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800">
-                              <Clock className="w-3 h-3" />
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800 whitespace-nowrap">
+                              <Clock className="w-3 h-3 shrink-0" />
                               <span>ร่าง</span>
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700 whitespace-nowrap">
                               <span>ยังไม่สร้าง</span>
                             </span>
                           )}
@@ -1484,10 +1565,10 @@ export function AdminPayrollDashboard() {
 
                         {/* ปุ่มดาวน์โหลด PDF ท้ายแถว */}
                         <td
-                          className="px-4 py-3 text-right"
+                          className="md:sticky md:right-0 md:z-10 bg-white dark:bg-slate-900 group-hover:bg-indigo-50 dark:group-hover:bg-slate-800 px-3 py-3 text-right whitespace-nowrap transition-colors group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap">
                             {row.slip && (
                               <button
                                 type="button"
@@ -1495,10 +1576,10 @@ export function AdminPayrollDashboard() {
                                 onClick={() =>
                                   handleOpenSlipPreview(row.slip!, emp.username || emp.uid)
                                 }
-                                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-40"
+                                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-40"
                                 title="ดูตัวอย่างสลิป"
                               >
-                                <Eye className="w-3 h-3" />
+                                <Eye className="w-3 h-3 shrink-0" />
                                 <span>ดูตัวอย่าง</span>
                               </button>
                             )}
@@ -1519,7 +1600,7 @@ export function AdminPayrollDashboard() {
                                   profile.fullName || emp.name
                                 )
                               }
-                              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                               title={
                                 status === 'confirmed'
                                   ? 'ดาวน์โหลดสลิปเงินเดือนเป็นไฟล์ PDF'
@@ -1528,7 +1609,7 @@ export function AdminPayrollDashboard() {
                                   : 'ยังไม่ได้สร้างและยืนยันสลิป'
                               }
                             >
-                              <Download className="w-3 h-3" />
+                              <Download className="w-3 h-3 shrink-0" />
                               <span>
                                 {downloadingSingleEmpId === emp.uid
                                   ? 'กำลังโหลด...'
@@ -1542,7 +1623,7 @@ export function AdminPayrollDashboard() {
                   })}
                 </tbody>
               </table>
-            </div>
+            </ScrollableTableContainer>
           )}
         </div>
       )}
@@ -5346,63 +5427,63 @@ function PayrollCycleSummaryReportSection({
           ยังไม่มีสลิปเงินเดือนที่ยืนยันแล้ว (confirmed) ในรอบ {selectedCycleKey}
         </div>
       ) : (
-        <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-          <table className="w-full border-collapse text-xs whitespace-nowrap">
+        <ScrollableTableContainer className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <table className="w-full border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold border-b border-slate-200 dark:border-slate-700">
-                <th className="px-3 py-3 text-center border-r border-slate-200 dark:border-slate-700">
-                  ลำดับที่
+              <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold border-b border-slate-200 dark:border-slate-700 leading-tight">
+                <th className="px-1.5 py-2.5 text-center border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                  ลำดับ
                 </th>
-                <th className="px-3 py-3 text-left border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-left border-r border-slate-200 dark:border-slate-700">
                   รหัสพนักงาน
                 </th>
-                <th className="px-3 py-3 text-left border-r border-slate-200 dark:border-slate-700 min-w-[180px]">
+                <th className="sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 px-2 py-2.5 text-left border-r border-slate-200 dark:border-slate-700 min-w-[130px] max-w-[170px] group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                   ชื่อ-สกุล
                 </th>
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700">
                   เงินเดือน/ค่าจ้าง
                 </th>
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700">
                   ค่าล่วงเวลา OT
                 </th>
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700">
                   เงินได้อื่นๆ ทำงานวันหยุด
                 </th>
                 {earningColumns.map((col) => (
                   <th
                     key={col.id}
-                    className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700 text-emerald-800 dark:text-emerald-300"
+                    className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700 text-emerald-800 dark:text-emerald-300"
                   >
                     {col.name}
                   </th>
                 ))}
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200">
                   รวมเงินได้ ยื่น ภงด.1
                 </th>
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700">
                   ประกันสังคม
                 </th>
                 {deductionColumns.map((col) => (
                   <th
                     key={col.id}
-                    className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700 text-rose-800 dark:text-rose-300"
+                    className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700 text-rose-800 dark:text-rose-300"
                   >
                     {col.name}
                   </th>
                 ))}
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700">
                   หัก ณ ที่จ่าย
                 </th>
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700">
                   เงินเบิกล่วงหน้า
                 </th>
-                <th className="px-3 py-3 text-right border-r border-slate-200 dark:border-slate-700 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200">
+                <th className="px-2 py-2.5 text-right border-r border-slate-200 dark:border-slate-700 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200">
                   ยอดจ่ายพนักงาน
                 </th>
-                <th className="px-3 py-3 text-left border-r border-slate-200 dark:border-slate-700">
+                <th className="px-2 py-2.5 text-left border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   เลขบัญชี
                 </th>
-                <th className="px-3 py-3 text-left">ธนาคาร</th>
+                <th className="px-2 py-2.5 text-left whitespace-nowrap">ธนาคาร</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
@@ -5410,20 +5491,29 @@ function PayrollCycleSummaryReportSection({
                 <tr
                   key={row.employeeId}
                   className={clsx(
-                    'transition',
+                    'transition group',
                     !row.isValid
                       ? 'bg-rose-100/90 dark:bg-rose-950/60 text-rose-950 dark:text-rose-100 hover:bg-rose-200/70'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                   )}
                 >
-                  <td className="px-3 py-2.5 text-center font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-1.5 py-2 text-center font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {row.seq}
                   </td>
-                  <td className="px-3 py-2.5 text-left font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-left font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {row.employeeCode}
                   </td>
-                  <td className="px-3 py-2.5 text-left font-bold border-r border-slate-100 dark:border-slate-800">
-                    <div>{row.fullName}</div>
+                  <td
+                    className={clsx(
+                      'sticky left-0 z-10 px-2 py-2 text-left font-bold border-r border-slate-100 dark:border-slate-800 min-w-[130px] max-w-[170px] transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]',
+                      !row.isValid
+                        ? 'bg-rose-100 dark:bg-rose-950 group-hover:bg-rose-200 dark:group-hover:bg-rose-900'
+                        : 'bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800'
+                    )}
+                  >
+                    <div className="truncate" title={row.fullName}>
+                      {row.fullName}
+                    </div>
                     {!row.isValid && (
                       <div className="mt-1 text-[10px] font-semibold text-rose-700 dark:text-rose-300 whitespace-normal max-w-xs">
                         {row.validationErrors.map((errText, i) => (
@@ -5432,107 +5522,106 @@ function PayrollCycleSummaryReportSection({
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {formatReportMoney(row.salary)}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {formatReportMoney(row.otRegular)}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {formatReportMoney(row.otHolidayRed)}
                   </td>
                   {earningColumns.map((col) => (
                     <td
                       key={col.id}
-                      className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800"
+                      className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap"
                     >
                       {formatReportMoney(row.earningAmounts[col.id] || 0)}
                     </td>
                   ))}
-                  <td className="px-3 py-2.5 text-right font-mono font-bold border-r border-slate-100 dark:border-slate-800 bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300">
+                  <td className="px-2 py-2 text-right font-mono font-bold border-r border-slate-100 dark:border-slate-800 bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
                     {formatReportMoney(row.totalEarnings)}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {formatReportMoney(row.ssoAmount)}
                   </td>
                   {deductionColumns.map((col) => (
                     <td
                       key={col.id}
-                      className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800"
+                      className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap"
                     >
                       {formatReportMoney(row.deductionAmounts[col.id] || 0)}
                     </td>
                   ))}
-                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {formatReportMoney(row.withholdingTax)}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {formatReportMoney(row.advanceAmount)}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono font-extrabold border-r border-slate-100 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/20 text-indigo-900 dark:text-indigo-200">
+                  <td className="px-2 py-2 text-right font-mono font-extrabold border-r border-slate-100 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/20 text-indigo-900 dark:text-indigo-200 whitespace-nowrap">
                     {formatReportMoney(row.netPay)}
                   </td>
-                  <td className="px-3 py-2.5 text-left font-mono border-r border-slate-100 dark:border-slate-800">
+                  <td className="px-2 py-2 text-left font-mono border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
                     {row.accountNumber ? maskSensitiveNumber(row.accountNumber) : '-'}
                   </td>
-                  <td className="px-3 py-2.5 text-left">{row.bankName || '-'}</td>
+                  <td className="px-2 py-2 text-left whitespace-nowrap">{row.bankName || '-'}</td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
               <tr className="bg-slate-100 dark:bg-slate-800 font-extrabold text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-slate-700 tabular-nums">
-                <td
-                  colSpan={3}
-                  className="px-3 py-3 text-center border-r border-slate-200 dark:border-slate-700"
-                >
+                <td className="px-1.5 py-2.5 border-r border-slate-200 dark:border-slate-700" />
+                <td className="px-2 py-2.5 border-r border-slate-200 dark:border-slate-700" />
+                <td className="sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 px-2 py-2.5 text-left border-r border-slate-200 dark:border-slate-700 whitespace-nowrap group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                   รวม
                 </td>
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   {formatReportMoney(totalsRow.salary)}
                 </td>
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   {formatReportMoney(totalsRow.otRegular)}
                 </td>
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   {formatReportMoney(totalsRow.otHolidayRed)}
                 </td>
                 {earningColumns.map((col) => (
                   <td
                     key={col.id}
-                    className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700"
+                    className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap"
                   >
                     {formatReportMoney(totalsRow.earningTotals[col.id] || 0)}
                   </td>
                 ))}
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700 bg-emerald-100/70 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 bg-emerald-100/70 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 whitespace-nowrap">
                   {formatReportMoney(totalsRow.totalEarnings)}
                 </td>
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   {formatReportMoney(totalsRow.ssoAmount)}
                 </td>
                 {deductionColumns.map((col) => (
                   <td
                     key={col.id}
-                    className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700"
+                    className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap"
                   >
                     {formatReportMoney(totalsRow.deductionTotals[col.id] || 0)}
                   </td>
                 ))}
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   {formatReportMoney(totalsRow.withholdingTax)}
                 </td>
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   {formatReportMoney(totalsRow.advanceAmount)}
                 </td>
-                <td className="px-3 py-3 text-right font-mono border-r border-slate-200 dark:border-slate-700 bg-indigo-100/70 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200">
+                <td className="px-2 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700 bg-indigo-100/70 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 whitespace-nowrap">
                   {formatReportMoney(totalsRow.netPay)}
                 </td>
-                <td className="px-3 py-3 border-r border-slate-200 dark:border-slate-700" />
-                <td className="px-3 py-3" />
+                <td className="px-2 py-2.5 border-r border-slate-200 dark:border-slate-700" />
+                <td className="px-2 py-2.5" />
               </tr>
             </tfoot>
           </table>
-        </div>
+        </ScrollableTableContainer>
       )}
 
       {/* Warning Modal before downloading Excel when validation errors exist */}
@@ -6397,21 +6486,28 @@ function TaxCertificate50TawiSection({
           ไม่พบข้อมูลพนักงานสำหรับปีภาษี พ.ศ. {selectedYear + 543}
         </div>
       ) : (
-        <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+        <ScrollableTableContainer
+          hasRightSticky
+          className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+        >
           <table className="w-full border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold border-b border-slate-200 dark:border-slate-700">
-                <th className="px-2.5 py-3 text-center w-[76px]">ลำดับที่</th>
-                <th className="px-3 py-3 text-left min-w-[210px]">ชื่อบนเอกสาร / วันที่ออก</th>
-                <th className="px-3 py-3 text-right min-w-[140px]">เงินได้จากสลิป</th>
-                <th className="px-3 py-3 text-left min-w-[260px]">
+              <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold border-b border-slate-200 dark:border-slate-700 leading-tight">
+                <th className="px-1.5 py-2.5 text-center w-[52px] whitespace-nowrap">ลำดับ</th>
+                <th className="sticky left-0 z-10 bg-slate-100 dark:bg-slate-800 px-2 py-2.5 text-left min-w-[155px] w-[170px] group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                  ชื่อบนเอกสาร / วันที่ออก
+                </th>
+                <th className="px-2 py-2.5 text-right min-w-[96px]">เงินได้จากสลิป</th>
+                <th className="px-2 py-2.5 text-left min-w-[195px] w-[205px]">
                   ยอดยกมา (เงินได้ / ภาษี / ประกันสังคม)
                 </th>
-                <th className="px-3 py-3 text-right min-w-[125px]">รวมเงินได้ทั้งปี</th>
-                <th className="px-3 py-3 text-right min-w-[115px]">รวมภาษีทั้งปี</th>
-                <th className="px-3 py-3 text-right min-w-[125px]">รวมประกันสังคมทั้งปี</th>
-                <th className="px-3 py-3 text-left min-w-[190px]">สถานะ</th>
-                <th className="px-3 py-3 text-right min-w-[180px]">บันทึก / ดูตัวอย่าง / PDF</th>
+                <th className="px-2 py-2.5 text-right min-w-[82px]">รวมเงินได้ทั้งปี</th>
+                <th className="px-2 py-2.5 text-right min-w-[76px]">รวมภาษีทั้งปี</th>
+                <th className="px-2 py-2.5 text-right min-w-[82px]">รวมประกันสังคมทั้งปี</th>
+                <th className="px-2 py-2.5 text-left min-w-[125px] max-w-[155px]">สถานะ</th>
+                <th className="md:sticky md:right-0 md:z-10 bg-slate-100 dark:bg-slate-800 px-2 py-2.5 text-right min-w-[162px] whitespace-nowrap group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                  บันทึก / ดูตัวอย่าง / PDF
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
@@ -6432,10 +6528,10 @@ function TaxCertificate50TawiSection({
                 return (
                   <tr
                     key={emp.employeeId}
-                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 align-top"
+                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 align-top group"
                   >
                     {/* ลำดับที่ (แก้ได้) */}
-                    <td className="px-2.5 py-3 text-center">
+                    <td className="px-1.5 py-2.5 text-center">
                       <input
                         type="number"
                         min={1}
@@ -6446,12 +6542,12 @@ function TaxCertificate50TawiSection({
                             seqNo: Math.max(1, parseInt(e.target.value || '1', 10) || 1),
                           })
                         }
-                        className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center font-mono font-bold text-slate-900 dark:text-white"
+                        className="w-11 px-1 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center font-mono font-bold text-slate-900 dark:text-white"
                       />
                     </td>
 
                     {/* ชื่อบนเอกสาร + วันที่ออกหนังสือรับรอง */}
-                    <td className="px-3 py-3 space-y-1.5">
+                    <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 px-2 py-2.5 space-y-1.5 transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                       <input
                         type="text"
                         value={form.nameOnDoc}
@@ -6459,20 +6555,20 @@ function TaxCertificate50TawiSection({
                           updateRowField(emp.employeeId, { nameOnDoc: e.target.value })
                         }
                         placeholder="ระบุคำนำหน้า ชื่อ-นามสกุล"
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-slate-900 dark:text-white"
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold text-slate-900 dark:text-white"
                       />
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                        <span>วันที่ออก:</span>
+                      <div className="flex items-center gap-1 text-[10px] text-slate-500">
+                        <span className="whitespace-nowrap">วันที่ออก:</span>
                         <input
                           type="date"
                           value={form.issueDate}
                           onChange={(e) =>
                             updateRowField(emp.employeeId, { issueDate: e.target.value })
                           }
-                          className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] text-slate-700 dark:text-slate-200"
+                          className="w-[106px] px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[10px] text-slate-700 dark:text-slate-200"
                         />
                       </div>
-                      <div className="text-[10px] text-slate-400">
+                      <div className="text-[10px] text-slate-400 leading-snug">
                         HR: {emp.defaultFullName}{' '}
                         {emp.isResignedOrInactive && (
                           <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 font-bold">
@@ -6483,7 +6579,7 @@ function TaxCertificate50TawiSection({
                     </td>
 
                     {/* เงินได้จากสลิป */}
-                    <td className="px-3 py-3 text-right font-mono space-y-0.5">
+                    <td className="px-2 py-2.5 text-right font-mono space-y-0.5 whitespace-nowrap">
                       <div className="font-bold text-slate-800 dark:text-slate-200">
                         {fmtMoney(emp.slipIncome)}
                       </div>
@@ -6499,10 +6595,10 @@ function TaxCertificate50TawiSection({
                     </td>
 
                     {/* ยอดยกมา (เงินได้/ภาษี/ประกันสังคม กรอกได้ + หมายเหตุ) */}
-                    <td className="px-3 py-3">
-                      <div className="grid grid-cols-3 gap-1.5 mb-1.5">
-                        <div>
-                          <label className="block text-[10px] text-slate-500 mb-0.5">
+                    <td className="px-2 py-2.5">
+                      <div className="grid grid-cols-3 gap-1 mb-1">
+                        <div className="min-w-0">
+                          <label className="block text-[10px] text-slate-500 mb-0.5 truncate">
                             เงินได้ยกมา
                           </label>
                           <input
@@ -6513,11 +6609,11 @@ function TaxCertificate50TawiSection({
                             onChange={(e) =>
                               updateRowField(emp.employeeId, { openingIncome: e.target.value })
                             }
-                            className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono text-[11px]"
+                            className="w-full min-w-0 px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono text-[11px]"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[10px] text-slate-500 mb-0.5">
+                        <div className="min-w-0">
+                          <label className="block text-[10px] text-slate-500 mb-0.5 truncate">
                             ภาษียกมา
                           </label>
                           <input
@@ -6528,11 +6624,11 @@ function TaxCertificate50TawiSection({
                             onChange={(e) =>
                               updateRowField(emp.employeeId, { openingTax: e.target.value })
                             }
-                            className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono text-[11px]"
+                            className="w-full min-w-0 px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono text-[11px]"
                           />
                         </div>
-                        <div>
-                          <label className="block text-[10px] text-slate-500 mb-0.5">
+                        <div className="min-w-0">
+                          <label className="block text-[10px] text-slate-500 mb-0.5 truncate">
                             สปส.ยกมา
                           </label>
                           <input
@@ -6543,7 +6639,7 @@ function TaxCertificate50TawiSection({
                             onChange={(e) =>
                               updateRowField(emp.employeeId, { openingSso: e.target.value })
                             }
-                            className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono text-[11px]"
+                            className="w-full min-w-0 px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono text-[11px]"
                           />
                         </div>
                       </div>
@@ -6554,42 +6650,42 @@ function TaxCertificate50TawiSection({
                           updateRowField(emp.employeeId, { openingNote: e.target.value })
                         }
                         placeholder="หมายเหตุยอดยกมา (ถ้ามี)"
-                        className="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-600 dark:text-slate-300"
+                        className="w-full px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-600 dark:text-slate-300"
                       />
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 whitespace-normal leading-snug">
                         ใช้คำนวณยอดสะสมในสลิปเงินเดือนด้วย
                       </div>
                     </td>
 
                     {/* รวมเงินได้ทั้งปี */}
-                    <td className="px-3 py-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                    <td className="px-2 py-2.5 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                       {fmtMoney(totalIncome)}
                     </td>
 
                     {/* รวมภาษีทั้งปี */}
-                    <td className="px-3 py-3 text-right font-mono font-bold text-rose-600 dark:text-rose-400">
+                    <td className="px-2 py-2.5 text-right font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
                       {fmtMoney(totalTax)}
                     </td>
 
                     {/* รวมประกันสังคมทั้งปี */}
-                    <td className="px-3 py-3 text-right font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                    <td className="px-2 py-2.5 text-right font-mono font-bold text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
                       {fmtMoney(totalSso)}
                     </td>
 
                     {/* สถานะ */}
-                    <td className="px-3 py-3">
+                    <td className="px-2 py-2.5 max-w-[155px]">
                       {isReady ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800">
-                          <CheckCircle2 className="w-3 h-3" />
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 whitespace-nowrap">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
                           <span>พร้อม</span>
                         </span>
                       ) : (
                         <div className="space-y-1">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/70 dark:text-rose-300 dark:border-rose-800 whitespace-nowrap">
                             <AlertCircle className="w-3 h-3 shrink-0" />
                             <span>ข้อมูลยังไม่ครบ</span>
                           </span>
-                          <ul className="list-disc list-inside text-[10px] text-rose-600 dark:text-rose-400 space-y-0.5 leading-snug">
+                          <ul className="list-disc list-inside text-[10px] text-rose-600 dark:text-rose-400 space-y-0.5 leading-snug whitespace-normal">
                             {missingReasons.map((reason, idx) => (
                               <li key={idx}>{reason}</li>
                             ))}
@@ -6599,9 +6695,9 @@ function TaxCertificate50TawiSection({
                     </td>
 
                     {/* ปุ่มบันทึก / ดูตัวอย่าง / ดาวน์โหลด PDF */}
-                    <td className="px-3 py-3 text-right">
+                    <td className="md:sticky md:right-0 md:z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 px-2 py-2.5 text-right transition-colors group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                       <div className="flex flex-col items-end gap-1.5">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-1 flex-nowrap whitespace-nowrap">
                           {!readOnly && (
                             <button
                               type="button"
@@ -6612,9 +6708,9 @@ function TaxCertificate50TawiSection({
                                   form.nameOnDoc || emp.defaultFullName
                                 )
                               }
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-40"
+                              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer disabled:opacity-40"
                             >
-                              <Save className="w-3 h-3" />
+                              <Save className="w-3 h-3 shrink-0" />
                               <span>
                                 {savingEmpId === emp.employeeId ? 'กำลังบันทึก...' : 'บันทึก'}
                               </span>
@@ -6624,9 +6720,9 @@ function TaxCertificate50TawiSection({
                           <button
                             type="button"
                             onClick={() => setPreviewData(docData)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition cursor-pointer"
                           >
-                            <Eye className="w-3 h-3" />
+                            <Eye className="w-3 h-3 shrink-0" />
                             <span>ดูตัวอย่าง</span>
                           </button>
                         </div>
@@ -6640,14 +6736,14 @@ function TaxCertificate50TawiSection({
                               data: docData,
                             })
                           }
-                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           title={
                             isReady
                               ? 'ดาวน์โหลดหนังสือรับรอง 50 ทวิ เป็นไฟล์ PDF'
                               : `ยังไม่สามารถดาวน์โหลดได้: ${missingReasons.join(', ')}`
                           }
                         >
-                          <Download className="w-3 h-3" />
+                          <Download className="w-3 h-3 shrink-0" />
                           <span>
                             {isSingleDownloading ? 'กำลังสร้าง PDF...' : 'ดาวน์โหลด PDF'}
                           </span>
@@ -6659,7 +6755,7 @@ function TaxCertificate50TawiSection({
               })}
             </tbody>
           </table>
-        </div>
+        </ScrollableTableContainer>
       )}
 
       {/* Modal ดูตัวอย่าง 50 ทวิ */}
@@ -8021,32 +8117,35 @@ function PayrollAnnualSummaryReportSection({
         </div>
       ) : (
         <>
-          <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+          <ScrollableTableContainer
+            className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+            scrollClassName="max-h-[72vh] overflow-auto"
+          >
             <table className="w-full border-collapse text-xs whitespace-nowrap">
               <thead>
-                {/* หัวตารางชั้นบน */}
-                <tr className="bg-sky-600 text-white font-bold border-b border-sky-500">
+                {/* หัวตารางชั้นบน (sticky ด้านบน + ชื่อ-สกุล sticky ซ้ายบน) */}
+                <tr className="bg-sky-600 text-white font-bold border-b border-sky-500 h-9">
                   <th
                     rowSpan={2}
-                    className="px-2.5 py-2.5 text-center border-r border-sky-500 align-middle"
+                    className="sticky top-0 z-20 bg-sky-600 px-2.5 py-2 text-center border-r border-sky-500 align-middle"
                   >
                     ลำดับ
                   </th>
                   <th
                     rowSpan={2}
-                    className="px-3 py-2.5 text-left border-r border-sky-500 min-w-[170px] align-middle"
+                    className="sticky top-0 left-0 z-30 bg-sky-600 px-3 py-2 text-left border-r border-sky-500 min-w-[140px] sm:min-w-[170px] align-middle group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.35)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]"
                   >
                     ชื่อ-สกุล
                   </th>
                   <th
                     rowSpan={2}
-                    className="px-3 py-2.5 text-center border-r border-sky-500 min-w-[140px] align-middle"
+                    className="sticky top-0 z-20 bg-sky-600 px-3 py-2 text-center border-r border-sky-500 min-w-[130px] align-middle"
                   >
                     เลขบัตรประชาชน
                   </th>
                   <th
                     colSpan={3}
-                    className="px-3 py-2 text-center border-r border-sky-500 bg-sky-700/60"
+                    className="sticky top-0 z-20 h-9 px-3 py-2 text-center border-r border-sky-500 bg-sky-700"
                   >
                     ยอดยกมา (ก่อนเข้าระบบ)
                   </th>
@@ -8054,70 +8153,70 @@ function PayrollAnnualSummaryReportSection({
                     <th
                       key={`month-top-${m}`}
                       colSpan={8}
-                      className="px-3 py-2 text-center border-r border-sky-500"
+                      className="sticky top-0 z-20 h-9 bg-sky-600 px-3 py-2 text-center border-r border-sky-500"
                     >
                       เดือน{THAI_FULL_MONTHS[m - 1]} ({THAI_SHORT_MONTHS[m - 1]})
                     </th>
                   ))}
                   <th
                     colSpan={3}
-                    className="px-3 py-2 text-center bg-amber-600 text-white"
+                    className="sticky top-0 z-20 h-9 px-3 py-2 text-center bg-amber-600 text-white"
                   >
                     รวมทั้งปี
                   </th>
                 </tr>
 
-                {/* หัวตารางชั้นล่าง */}
-                <tr className="bg-sky-600/95 text-white font-bold border-b border-slate-200 dark:border-slate-700 text-[11px]">
+                {/* หัวตารางชั้นล่าง (sticky ต่อจากหัวเดือนด้านบน) */}
+                <tr className="bg-sky-600 text-white font-bold border-b border-slate-200 dark:border-slate-700 text-[11px]">
                   {/* ยอดยกมา 3 ช่อง */}
-                  <th className="px-2.5 py-2 text-right border-r border-sky-500 bg-sky-700/40">
+                  <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-700">
                     เงินได้
                   </th>
-                  <th className="px-2.5 py-2 text-right border-r border-sky-500 bg-sky-700/40">
+                  <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-700">
                     ประกันสังคม
                   </th>
-                  <th className="px-2.5 py-2 text-right border-r border-sky-500 bg-sky-700/40">
+                  <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-700">
                     ภาษี
                   </th>
 
                   {/* แต่ละเดือน 8 ช่อง */}
                   {activeMonths.map((m) => (
                     <React.Fragment key={`month-sub-${m}`}>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         ฐานเงินเดือน
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         ค่าล่วงเวลา
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         ทำงานวันหยุด
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         เงินได้อื่น
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500 bg-amber-500/90 text-white">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-amber-500 text-white">
                         รวมเงินได้ (ยื่น ภงด.1)
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         ประกันสังคม
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         หักภาษี ณ ที่จ่าย
                       </th>
-                      <th className="px-2.5 py-2 text-right border-r border-sky-500">
+                      <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-sky-500 bg-sky-600">
                         รายรับสุทธิ
                       </th>
                     </React.Fragment>
                   ))}
 
                   {/* รวมทั้งปี 3 ช่อง */}
-                  <th className="px-2.5 py-2 text-right border-r border-amber-500 bg-amber-600/90">
+                  <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-amber-500 bg-amber-600">
                     รวมเงินได้ ยื่น ภงด.1
                   </th>
-                  <th className="px-2.5 py-2 text-right border-r border-amber-500 bg-amber-600/90">
+                  <th className="sticky top-9 z-20 px-2.5 py-2 text-right border-r border-amber-500 bg-amber-600">
                     ประกันสังคม
                   </th>
-                  <th className="px-2.5 py-2 text-right bg-amber-600/90">
+                  <th className="sticky top-9 z-20 px-2.5 py-2 text-right bg-amber-600">
                     หักภาษี ณ ที่จ่าย
                   </th>
                 </tr>
@@ -8128,7 +8227,7 @@ function PayrollAnnualSummaryReportSection({
                   <tr
                     key={row.uid}
                     className={clsx(
-                      'transition',
+                      'transition group',
                       !row.is50TawiMatched
                         ? 'bg-rose-100/90 dark:bg-rose-950/60 text-rose-950 dark:text-rose-100 hover:bg-rose-200/70'
                         : rowIdx % 2 === 1
@@ -8139,7 +8238,16 @@ function PayrollAnnualSummaryReportSection({
                     <td className="px-2.5 py-2.5 text-center font-mono border-r border-slate-100 dark:border-slate-800">
                       {row.seq}
                     </td>
-                    <td className="px-3 py-2.5 text-left font-bold border-r border-slate-100 dark:border-slate-800">
+                    <td
+                      className={clsx(
+                        'sticky left-0 z-10 px-3 py-2.5 text-left font-bold border-r border-slate-100 dark:border-slate-800 transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]',
+                        !row.is50TawiMatched
+                          ? 'bg-rose-100 dark:bg-rose-950 group-hover:bg-rose-200 dark:group-hover:bg-rose-900'
+                          : rowIdx % 2 === 1
+                          ? 'bg-sky-50 dark:bg-slate-800 group-hover:bg-slate-100 dark:group-hover:bg-slate-700'
+                          : 'bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800'
+                      )}
+                    >
                       <div>{row.fullName}</div>
                       {!row.is50TawiMatched && (
                         <div className="mt-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300 whitespace-normal max-w-xs">
@@ -8237,13 +8345,12 @@ function PayrollAnnualSummaryReportSection({
 
               {/* แถวล่าง "ยอดรวมสุทธิ" ทุกคอลัมน์ */}
               <tfoot>
-                <tr className="bg-slate-200/90 dark:bg-slate-800 font-extrabold text-slate-900 dark:text-white border-t-2 border-slate-400 dark:border-slate-600 tabular-nums">
-                  <td
-                    colSpan={3}
-                    className="px-3 py-3 text-center border-r border-slate-300 dark:border-slate-700"
-                  >
+                <tr className="bg-slate-200 dark:bg-slate-800 font-extrabold text-slate-900 dark:text-white border-t-2 border-slate-400 dark:border-slate-600 tabular-nums">
+                  <td className="px-2.5 py-3 border-r border-slate-300 dark:border-slate-700" />
+                  <td className="sticky left-0 z-10 bg-slate-200 dark:bg-slate-800 px-3 py-3 text-left border-r border-slate-300 dark:border-slate-700 group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(15,23,42,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                     ยอดรวมสุทธิ
                   </td>
+                  <td className="px-3 py-3 border-r border-slate-300 dark:border-slate-700" />
                   <td className="px-2.5 py-3 text-right font-mono border-r border-slate-300 dark:border-slate-700">
                     {formatReportMoney(footerTotals.openingIncome)}
                   </td>
@@ -8298,7 +8405,7 @@ function PayrollAnnualSummaryReportSection({
                 </tr>
               </tfoot>
             </table>
-          </div>
+          </ScrollableTableContainer>
 
           {/* กล่องสรุปใต้ตารางบนหน้าจอ */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
