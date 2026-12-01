@@ -713,7 +713,7 @@ export const PayslipDocument = React.forwardRef<HTMLDivElement, PayslipDocumentP
                 style={{
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr 1fr',
-                  minHeight: '250px',
+                  minHeight: '215px',
                 }}
               >
                 {/* ช่องที่ 1: เงินได้ (Earnings) */}
@@ -1178,101 +1178,135 @@ export const PayslipDocument = React.forwardRef<HTMLDivElement, PayslipDocumentP
                       </div>
                     </div>
                   </div>
+                </div>
+              </div>
 
-                  {/* เส้นคั่นแนวนอน */}
-                  <div style={{ borderTop: '1.5px solid #111111' }} />
-
-                  {/* ส่วนล่าง: รวมเงินได้ / รายการหักรวม / เงินได้สุทธิ */}
+              {/* แถบสรุปยอด 1 แถว ใต้ตารางยอดเงิน 3 คอลัมน์ พื้นสีเทาอ่อน (#d9d9d9) ขอบดำเส้นเดียวกับตาราง */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr 1fr',
+                  borderTop: '1.5px solid #111111',
+                  backgroundColor: '#d9d9d9',
+                  boxSizing: 'border-box',
+                }}
+              >
+                {/* ใต้คอลัมน์เงินได้: "รวมเงินได้ / Total earnings" ชิดซ้าย และยอด totalEarnings ชิดขวา */}
+                <div
+                  style={{
+                    padding: '6px 14px',
+                    borderRight: '1.5px solid #111111',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    boxSizing: 'border-box',
+                  }}
+                >
                   <div
                     style={{
-                      padding: '8px 14px',
                       display: 'flex',
-                      flexDirection: 'column',
-                      gap: '5px',
-                      flex: 1,
+                      alignItems: 'baseline',
+                      gap: '4px',
+                      flexWrap: 'wrap',
                     }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '13px', color: '#111111' }}>
-                          รวมเงินได้
-                        </div>
-                        <div style={{ fontWeight: 400, fontSize: '11px', color: '#333333' }}>
-                          Total earnings
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          fontWeight: 600,
-                          fontSize: '14px',
-                          color: '#111111',
-                          textAlign: 'right',
-                        }}
-                      >
-                        {formatSlipAmount(slip.totalEarnings)}
-                      </div>
-                    </div>
+                    <span style={{ fontWeight: 700, fontSize: '13px', color: '#111111' }}>
+                      รวมเงินได้
+                    </span>
+                    <span style={{ fontWeight: 500, fontSize: '11px', color: '#333333' }}>
+                      / Total earnings
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      fontSize: '15px',
+                      color: '#111111',
+                      textAlign: 'right',
+                      flexShrink: 0,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {formatSlipAmount(slip.totalEarnings)}
+                  </div>
+                </div>
 
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '13px', color: '#111111' }}>
-                          รายการหักรวม
-                        </div>
-                        <div style={{ fontWeight: 400, fontSize: '11px', color: '#333333' }}>
-                          Total deductions
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          fontWeight: 600,
-                          fontSize: '14px',
-                          color: '#111111',
-                          textAlign: 'right',
-                        }}
-                      >
-                        {formatSlipAmount(slip.totalDeductions)}
-                      </div>
-                    </div>
+                {/* ใต้คอลัมน์รายการหัก: "รวมเงินหัก / Total deductions" และยอด totalDeductions */}
+                <div
+                  style={{
+                    padding: '6px 14px',
+                    borderRight: '1.5px solid #111111',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'baseline',
+                      gap: '4px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span style={{ fontWeight: 700, fontSize: '13px', color: '#111111' }}>
+                      รวมเงินหัก
+                    </span>
+                    <span style={{ fontWeight: 500, fontSize: '11px', color: '#333333' }}>
+                      / Total deductions
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      fontSize: '15px',
+                      color: '#111111',
+                      textAlign: 'right',
+                      flexShrink: 0,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {formatSlipAmount(slip.totalDeductions)}
+                  </div>
+                </div>
 
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        marginTop: '2px',
-                      }}
-                    >
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '14px', color: '#000000' }}>
-                          เงินได้สุทธิ
-                        </div>
-                        <div style={{ fontWeight: 600, fontSize: '11px', color: '#222222' }}>
-                          Net pay
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          fontWeight: 700,
-                          fontSize: '15px',
-                          color: '#000000',
-                          textAlign: 'right',
-                        }}
-                      >
-                        {formatSlipAmount(slip.netPay)}
-                      </div>
-                    </div>
+                {/* ใต้คอลัมน์ขวา: "เงินได้สุทธิ / Net pay" และยอด netPay */}
+                <div
+                  style={{
+                    padding: '6px 14px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'baseline',
+                      gap: '4px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span style={{ fontWeight: 700, fontSize: '13.5px', color: '#000000' }}>
+                      เงินได้สุทธิ
+                    </span>
+                    <span style={{ fontWeight: 600, fontSize: '11px', color: '#222222' }}>
+                      / Net pay
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontWeight: 800,
+                      fontSize: '16px',
+                      color: '#000000',
+                      textAlign: 'right',
+                      flexShrink: 0,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {formatSlipAmount(slip.netPay)}
                   </div>
                 </div>
               </div>
