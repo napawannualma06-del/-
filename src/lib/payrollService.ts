@@ -523,10 +523,10 @@ export function calculatePayrollSlipValues(params: {
   const hBlue = round2(otHours.workday);
   const hGray = round2(otHours.unspecified);
 
-  const amtRed = round2(hRed * hourlyRate * multRed);
-  const amtGreen = round2(hGreen * hourlyRate * multGreen);
-  const amtBlue = round2(hBlue * hourlyRate * multBlue);
-  const amtGray = round2(hGray * hourlyRate * multGray);
+  const amtRed = round2(hRed * (salary / 30 / 8) * multRed);
+  const amtGreen = round2(hGreen * (salary / 30 / 8) * multGreen);
+  const amtBlue = round2(hBlue * (salary / 30 / 8) * multBlue);
+  const amtGray = round2(hGray * (salary / 30 / 8) * multGray);
 
   const otLines: PayrollOTLines = {
     holiday_in_hours: {
