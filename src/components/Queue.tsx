@@ -127,6 +127,7 @@ export const statusMap: Record<Case['status'], { label: string; badgeClass: stri
 };
 
 export const POPULAR_IPHONES = [
+  'iPhone Duo',
   'iPhone 18 Pro Max 2TB',
   'iPhone 18 Pro Max 1TB',
   'iPhone 18 Pro Max 512GB',
