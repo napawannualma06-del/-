@@ -13,6 +13,7 @@ import {
   orderBy,
   limit,
   getCountFromServer,
+  deleteField,
 } from 'firebase/firestore';
 import { onAuthStateChanged, User as FirebaseAuthUser } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, isQuotaExceededError } from '../lib/firebase';
@@ -164,6 +165,7 @@ interface AppState {
   setAuthNotice: (message: string | null) => void;
   registeredUsers: UserProfile[];
   userAvatars: Record<string, string>;
+  userPhotos: Record<string, string>;
   isDarkMode: boolean;
 
   // Centralized Real-time Data (Single Listener Set across entire app)
@@ -212,7 +214,10 @@ interface AppState {
   setUserDirectly: (user: UserProfile) => Promise<{ success: boolean; message?: string }>;
   clockIn: () => Promise<void>;
   clockOut: () => Promise<ShiftActionResult>;
-  updateAvatar: (emoji: string) => Promise<{ success: boolean; message?: string }>;
+  updateAvatar: (
+    emoji: string,
+    photoOptions?: { photo?: string | null }
+  ) => Promise<{ success: boolean; message?: string }>;
   changeUserPassword: (
     targetUid: string,
     newPin: string,
@@ -290,7 +295,35 @@ const getInitialCachedCases = (): Case[] => {
   return DEFAULT_INITIAL_CASES;
 };
 
-const getInitialCachedUsers = (): { users: UserProfile[]; avatars: Record<string, string> } => {
+const isValidAvatarPhotoDataUrl = (val: unknown): val is string =>
+  typeof val === 'string' && val.startsWith('data:image/jpeg;base64,') && val.length < 60000;
+
+const assignUserLookupKeys = (
+  map: Record<string, string>,
+  value: string,
+  keys: { uid: string; username?: string; name?: string; displayName?: string }
+) => {
+  map[keys.uid] = value;
+  map[keys.uid.toLowerCase()] = value;
+  if (keys.username) {
+    map[keys.username] = value;
+    map[keys.username.toLowerCase()] = value;
+  }
+  if (keys.name) {
+    map[keys.name] = value;
+    map[keys.name.toLowerCase()] = value;
+  }
+  if (keys.displayName) {
+    map[keys.displayName] = value;
+    map[keys.displayName.toLowerCase()] = value;
+  }
+};
+
+const getInitialCachedUsers = (): {
+  users: UserProfile[];
+  avatars: Record<string, string>;
+  photos: Record<string, string>;
+} => {
   let userList = DEFAULT_INITIAL_USERS;
   try {
     const cached = localStorage.getItem(USERS_CACHE_KEY);
@@ -303,17 +336,23 @@ const getInitialCachedUsers = (): { users: UserProfile[]; avatars: Record<string
   } catch {}
 
   const avatars: Record<string, string> = {};
+  const photos: Record<string, string> = {};
   userList.forEach((u) => {
     const emoji = u.avatarEmoji || getDeterministicAnimalEmoji(u.username || u.uid);
-    avatars[u.uid] = emoji;
-    avatars[u.uid.toLowerCase()] = emoji;
-    if (u.username) avatars[u.username.toLowerCase()] = emoji;
-    if (u.name) {
-      avatars[u.name] = emoji;
-      avatars[u.name.toLowerCase()] = emoji;
+    assignUserLookupKeys(avatars, emoji, {
+      uid: u.uid,
+      username: u.username,
+      name: u.name,
+    });
+    if (isValidAvatarPhotoDataUrl(u.avatarPhoto)) {
+      assignUserLookupKeys(photos, u.avatarPhoto, {
+        uid: u.uid,
+        username: u.username,
+        name: u.name,
+      });
     }
   });
-  return { users: userList, avatars };
+  return { users: userList, avatars, photos };
 };
 
 // Module-level unsubscribe references to guarantee at most 1 listener per collection across the entire app
@@ -450,6 +489,7 @@ export const useStore = create<AppState>((set, get) => {
     setAuthNotice: (message: string | null) => set({ authNotice: message }),
     registeredUsers: initialUsersState.users,
     userAvatars: initialUsersState.avatars,
+    userPhotos: initialUsersState.photos,
     isDarkMode: getInitialDarkMode(),
 
     cases: getInitialCachedCases(),
@@ -517,6 +557,7 @@ export const useStore = create<AppState>((set, get) => {
           (snap) => {
             const usersList: UserProfile[] = [];
             const avatarMap: Record<string, string> = {};
+            const photoMap: Record<string, string> = {};
 
             snap.forEach((d) => {
               const rawData = d.data();
@@ -541,27 +582,34 @@ export const useStore = create<AppState>((set, get) => {
                   ? 'admin'
                   : data.role || 'employee';
 
+              const validPhoto = isValidAvatarPhotoDataUrl(data.avatarPhoto) ? data.avatarPhoto : undefined;
+
               const userObj: UserProfile = {
                 ...data,
                 name: displayName,
                 role: resolvedRole,
                 uid: d.id,
                 avatarEmoji: emoji,
+                ...(validPhoto ? { avatarPhoto: validPhoto } : {}),
               };
+              if (!validPhoto) {
+                delete userObj.avatarPhoto;
+              }
               usersList.push(userObj);
 
-              avatarMap[d.id] = emoji;
-              avatarMap[d.id.toLowerCase()] = emoji;
-              if (data.username) {
-                avatarMap[data.username.toLowerCase()] = emoji;
-              }
-              if (data.name) {
-                avatarMap[data.name] = emoji;
-                avatarMap[data.name.toLowerCase()] = emoji;
-              }
-              if (displayName) {
-                avatarMap[displayName] = emoji;
-                avatarMap[displayName.toLowerCase()] = emoji;
+              assignUserLookupKeys(avatarMap, emoji, {
+                uid: d.id,
+                username: data.username,
+                name: data.name,
+                displayName,
+              });
+              if (validPhoto) {
+                assignUserLookupKeys(photoMap, validPhoto, {
+                  uid: d.id,
+                  username: data.username,
+                  name: data.name,
+                  displayName,
+                });
               }
             });
 
@@ -596,7 +644,9 @@ export const useStore = create<AppState>((set, get) => {
                     currentUser.name !== matched.name ||
                     currentUser.username !== matched.username ||
                     currentUser.accountStatus !== matched.accountStatus ||
-                    currentUser.avatarEmoji !== matched.avatarEmoji;
+                    currentUser.avatarEmoji !== matched.avatarEmoji ||
+                    currentUser.avatarPhoto !== matched.avatarPhoto ||
+                    currentUser.avatarPhotoUpdatedAt !== matched.avatarPhotoUpdatedAt;
 
                   if (hasRealChange) {
                     const mergedCurrentUser: UserProfile = {
@@ -623,6 +673,7 @@ export const useStore = create<AppState>((set, get) => {
             set({
               registeredUsers: usersList,
               userAvatars: avatarMap,
+              userPhotos: photoMap,
               ...(updatedCurrentUser !== currentUser ? { user: updatedCurrentUser } : {}),
             });
           },
@@ -1027,13 +1078,23 @@ export const useStore = create<AppState>((set, get) => {
             const parsed = JSON.parse(cachedRaw) as UserProfile[];
             if (Array.isArray(parsed) && parsed.length > 0) {
               const avatarMap: Record<string, string> = {};
+              const photoMap: Record<string, string> = {};
               parsed.forEach((u) => {
                 const emoji = u.avatarEmoji || getDeterministicAnimalEmoji(u.username || u.uid);
-                avatarMap[u.uid] = emoji;
-                if (u.username) avatarMap[u.username.toLowerCase()] = emoji;
-                if (u.name) avatarMap[u.name.toLowerCase()] = emoji;
+                assignUserLookupKeys(avatarMap, emoji, {
+                  uid: u.uid,
+                  username: u.username,
+                  name: u.name,
+                });
+                if (isValidAvatarPhotoDataUrl(u.avatarPhoto)) {
+                  assignUserLookupKeys(photoMap, u.avatarPhoto, {
+                    uid: u.uid,
+                    username: u.username,
+                    name: u.name,
+                  });
+                }
               });
-              set({ registeredUsers: parsed, userAvatars: avatarMap });
+              set({ registeredUsers: parsed, userAvatars: avatarMap, userPhotos: photoMap });
               return;
             }
           }
@@ -1044,6 +1105,7 @@ export const useStore = create<AppState>((set, get) => {
         const snap = await getDocs(collection(db, 'users'));
         const usersList: UserProfile[] = [];
         const avatarMap: Record<string, string> = {};
+        const photoMap: Record<string, string> = {};
 
         snap.forEach((d) => {
           const data = sanitizeUserProfile(d.data(), d.id);
@@ -1052,11 +1114,32 @@ export const useStore = create<AppState>((set, get) => {
           if (displayName === 'คุณเกม' || data.username?.toLowerCase() === 'gametpl' || d.id === 'admin_gametpl') {
             displayName = 'Game';
           }
-          const userObj: UserProfile = { ...data, name: displayName, uid: d.id, avatarEmoji: emoji };
+          const validPhoto = isValidAvatarPhotoDataUrl(data.avatarPhoto) ? data.avatarPhoto : undefined;
+          const userObj: UserProfile = {
+            ...data,
+            name: displayName,
+            uid: d.id,
+            avatarEmoji: emoji,
+            ...(validPhoto ? { avatarPhoto: validPhoto } : {}),
+          };
+          if (!validPhoto) {
+            delete userObj.avatarPhoto;
+          }
           usersList.push(userObj);
-          avatarMap[d.id] = emoji;
-          if (data.username) avatarMap[data.username.toLowerCase()] = emoji;
-          if (data.name) avatarMap[data.name.toLowerCase()] = emoji;
+          assignUserLookupKeys(avatarMap, emoji, {
+            uid: d.id,
+            username: data.username,
+            name: data.name,
+            displayName,
+          });
+          if (validPhoto) {
+            assignUserLookupKeys(photoMap, validPhoto, {
+              uid: d.id,
+              username: data.username,
+              name: data.name,
+              displayName,
+            });
+          }
         });
 
         usersList.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'th'));
@@ -1064,7 +1147,7 @@ export const useStore = create<AppState>((set, get) => {
           localStorage.setItem(USERS_CACHE_KEY, JSON.stringify(usersList));
           localStorage.setItem(USERS_CACHE_TS_KEY, String(Date.now()));
         } catch {}
-        set({ registeredUsers: usersList, userAvatars: avatarMap });
+        set({ registeredUsers: usersList, userAvatars: avatarMap, userPhotos: photoMap });
       } catch (e) {
         console.warn('Error fetching registered users:', e);
       }
@@ -1617,42 +1700,104 @@ export const useStore = create<AppState>((set, get) => {
       return res;
     },
 
-    updateAvatar: async (emoji: string) => {
+    updateAvatar: async (emoji: string, photoOptions?: { photo?: string | null }) => {
       const current = get().user;
       if (!current) return { success: false, message: 'ไม่ได้เข้าสู่ระบบ' };
+      if (current.isRoleOnlyUser || current.uid.startsWith('role_')) {
+        return { success: false, message: 'บัญชีแบบสิทธิ์ชั่วคราวไม่สามารถบันทึกรูปโปรไฟล์ลงระบบได้' };
+      }
+
+      const now = Date.now();
+      const hasPhotoUpdate = photoOptions && 'photo' in photoOptions && photoOptions.photo !== undefined;
+      const nextPhoto = hasPhotoUpdate ? photoOptions.photo : current.avatarPhoto;
+
+      if (typeof nextPhoto === 'string' && !isValidAvatarPhotoDataUrl(nextPhoto)) {
+        return { success: false, message: 'รูปแบบรูปภาพไม่ถูกต้องหรือขนาดใหญ่เกินกำหนด' };
+      }
 
       const updatedUser: UserProfile = {
         ...current,
         avatarEmoji: emoji,
+        ...(hasPhotoUpdate
+          ? nextPhoto
+            ? { avatarPhoto: nextPhoto, avatarPhotoUpdatedAt: now }
+            : { avatarPhotoUpdatedAt: now }
+          : {}),
       };
-
-      const currentAvatars = { ...get().userAvatars };
-      currentAvatars[current.uid] = emoji;
-      if (current.username) currentAvatars[current.username.toLowerCase()] = emoji;
-      if (current.name) {
-        currentAvatars[current.name] = emoji;
-        currentAvatars[current.name.toLowerCase()] = emoji;
+      if (hasPhotoUpdate && !nextPhoto) {
+        delete updatedUser.avatarPhoto;
       }
 
-      const updatedRegistered = get().registeredUsers.map((u) =>
-        u.uid === current.uid ? { ...u, avatarEmoji: emoji } : u
-      );
-
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedUser));
-      set({
-        user: updatedUser,
-        userAvatars: currentAvatars,
-        registeredUsers: updatedRegistered,
+      const currentAvatars = { ...get().userAvatars };
+      assignUserLookupKeys(currentAvatars, emoji, {
+        uid: current.uid,
+        username: current.username,
+        name: current.name,
       });
 
-      try {
-        await updateDoc(doc(db, 'users', current.uid), {
+      const currentPhotos = { ...get().userPhotos };
+      if (hasPhotoUpdate) {
+        if (nextPhoto) {
+          assignUserLookupKeys(currentPhotos, nextPhoto, {
+            uid: current.uid,
+            username: current.username,
+            name: current.name,
+          });
+        } else {
+          delete currentPhotos[current.uid];
+          delete currentPhotos[current.uid.toLowerCase()];
+          if (current.username) {
+            delete currentPhotos[current.username];
+            delete currentPhotos[current.username.toLowerCase()];
+          }
+          if (current.name) {
+            delete currentPhotos[current.name];
+            delete currentPhotos[current.name.toLowerCase()];
+          }
+        }
+      }
+
+      const updatedRegistered = get().registeredUsers.map((u) => {
+        if (u.uid !== current.uid) return u;
+        const nextU: UserProfile = {
+          ...u,
           avatarEmoji: emoji,
+          ...(hasPhotoUpdate
+            ? nextPhoto
+              ? { avatarPhoto: nextPhoto, avatarPhotoUpdatedAt: now }
+              : { avatarPhotoUpdatedAt: now }
+            : {}),
+        };
+        if (hasPhotoUpdate && !nextPhoto) {
+          delete nextU.avatarPhoto;
+        }
+        return nextU;
+      });
+
+      const payload: Record<string, unknown> = {
+        avatarEmoji: emoji,
+      };
+      if (hasPhotoUpdate) {
+        payload.avatarPhoto = nextPhoto ? nextPhoto : deleteField();
+        payload.avatarPhotoUpdatedAt = now;
+      }
+
+      try {
+        await updateDoc(doc(db, 'users', current.uid), payload);
+        try {
+          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedUser));
+          localStorage.setItem(USERS_CACHE_KEY, JSON.stringify(updatedRegistered));
+        } catch {}
+        set({
+          user: updatedUser,
+          userAvatars: currentAvatars,
+          userPhotos: currentPhotos,
+          registeredUsers: updatedRegistered,
         });
         return { success: true };
       } catch (e) {
         console.error('Error updating avatar in Firestore:', e);
-        return { success: false, message: 'ไม่สามารถบันทึกรูปตัวการ์ตูนได้' };
+        return { success: false, message: 'ไม่สามารถบันทึกรูปโปรไฟล์ได้ กรุณาลองใหม่อีกครั้ง' };
       }
     },
 

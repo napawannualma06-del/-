@@ -171,6 +171,7 @@ interface AnimalAvatarProps {
   identifier?: string;
   name?: string;
   avatarEmoji?: string;
+  avatarPhoto?: string | null;
   isAdmin?: boolean;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   className?: string;
@@ -181,20 +182,34 @@ export function AnimalAvatar({
   identifier,
   name,
   avatarEmoji,
+  avatarPhoto,
   isAdmin = false,
   size = 'md',
   className = '',
   showTooltip = true,
 }: AnimalAvatarProps) {
   const userAvatars = useStore((s) => s?.userAvatars || {});
+  const userPhotos = useStore((s) => s?.userPhotos || {});
   
   // ตรวจหา custom emoji จาก props หรือจากแคชข้อมูลผู้ใช้ใน store
   const explicitEmoji = avatarEmoji;
   const storeEmoji = userAvatars ? (
     (identifier ? (userAvatars[identifier] || userAvatars[identifier.toLowerCase()]) : undefined) ||
-    (name ? userAvatars[name.toLowerCase()] : undefined)
+    (name ? (userAvatars[name] || userAvatars[name.toLowerCase()]) : undefined)
   ) : undefined;
   const resolvedEmoji = explicitEmoji !== undefined ? explicitEmoji : storeEmoji;
+
+  // ตรวจหารูปถ่ายจริงจาก props (ถ้าส่งมาเจาะจง) หรือจาก userPhotos ใน store
+  const storePhoto = userPhotos ? (
+    (identifier ? (userPhotos[identifier] || userPhotos[identifier.toLowerCase()]) : undefined) ||
+    (name ? (userPhotos[name] || userPhotos[name.toLowerCase()]) : undefined)
+  ) : undefined;
+  const resolvedPhoto = avatarPhoto !== undefined ? (avatarPhoto || undefined) : storePhoto;
+
+  const [imgError, setImgError] = React.useState(false);
+  React.useEffect(() => {
+    setImgError(false);
+  }, [resolvedPhoto]);
 
   const seed = identifier || name || 'user';
   const animal = getAnimalProfile(seed, isAdmin, name, resolvedEmoji);
@@ -208,24 +223,34 @@ export function AnimalAvatar({
     '2xl': 'w-16 h-16 text-3xl rounded-3xl border-2',
   }[size];
 
+  const showPhoto = Boolean(resolvedPhoto && !imgError);
+
   const tooltipText = name 
-    ? `${name} (${animal.name})` 
+    ? (showPhoto ? name : `${name} (${animal.name})`) 
     : animal.name;
 
   return (
     <div
       className={clsx(
-        "relative flex items-center justify-center select-none shrink-0 transition-transform active:scale-95 shadow-2xs",
+        "relative flex items-center justify-center select-none shrink-0 transition-transform active:scale-95 shadow-2xs overflow-hidden",
         sizeClasses,
-        animal.bg,
-        animal.darkBg,
-        animal.border,
-        animal.darkBorder,
+        showPhoto
+          ? "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600"
+          : [animal.bg, animal.darkBg, animal.border, animal.darkBorder],
         className
       )}
       title={showTooltip ? tooltipText : undefined}
     >
-      <span className="leading-none drop-shadow-2xs">{animal.emoji}</span>
+      {showPhoto ? (
+        <img
+          src={resolvedPhoto}
+          alt={name || animal.name}
+          className="w-full h-full object-cover"
+          onError={() => setImgError(true)}
+        />
+      ) : (
+        <span className="leading-none drop-shadow-2xs">{animal.emoji}</span>
+      )}
     </div>
   );
 }

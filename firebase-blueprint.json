@@ -79,6 +79,18 @@
           "type": "number",
           "description": "Timestamp of password reset request"
         },
+        "avatarEmoji": {
+          "type": "string",
+          "description": "User chosen animal avatar emoji"
+        },
+        "avatarPhoto": {
+          "type": "string",
+          "description": "User uploaded JPEG profile photo data URL"
+        },
+        "avatarPhotoUpdatedAt": {
+          "type": "number",
+          "description": "Timestamp when avatarPhoto was last updated"
+        },
         "updatedAt": {
           "type": "number",
           "description": "Timestamp when user doc was last updated"

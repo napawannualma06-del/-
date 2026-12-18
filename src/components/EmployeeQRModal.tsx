@@ -34,6 +34,7 @@ import { format } from 'date-fns';
 import { th } from 'date-fns/locale';
 import { useStore } from '../store/useStore';
 import { usePermissions } from '../lib/permissions';
+import { AnimalAvatar } from './AnimalAvatar';
 import { EmployeePaymentMethod, PeerRepayment, RepaymentCategory, PromptPayTargetType } from '../types';
 import { db } from '../lib/firebase';
 import {
@@ -905,9 +906,13 @@ export function EmployeeQRModal({
                         <div>
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-700 flex items-center justify-center text-lg shrink-0 shadow-2xs">
-                                {item.avatarEmoji || '👤'}
-                              </div>
+                              <AnimalAvatar
+                                identifier={item.uid || item.username}
+                                name={item.name}
+                                avatarEmoji={item.avatarEmoji || '👤'}
+                                size="lg"
+                                className="w-10 h-10! rounded-xl!"
+                              />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
@@ -1601,9 +1606,13 @@ export function EmployeeQRModal({
               {/* Top Banner */}
               <div className="p-4 bg-linear-to-r from-sky-600 to-indigo-600 text-white flex items-center justify-between">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center text-lg shrink-0">
-                    {selectedEmpMethod.userProfile?.avatarEmoji || '👤'}
-                  </div>
+                  <AnimalAvatar
+                    identifier={selectedEmpMethod.userProfile?.uid || selectedEmpMethod.userProfile?.username}
+                    name={selectedEmpMethod.userProfile?.name}
+                    avatarEmoji={selectedEmpMethod.userProfile?.avatarEmoji || '👤'}
+                    size="md"
+                    className="w-9 h-9! bg-white/20! border-white/30!"
+                  />
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold truncate">
                       สแกนโอนเงินให้คุณ {selectedEmpMethod.userProfile?.name}

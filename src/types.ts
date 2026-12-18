@@ -18,6 +18,8 @@ export interface UserProfile {
   clockedInAt?: number;
   autoClockOutReason?: string;
   avatarEmoji?: string;
+  avatarPhoto?: string;
+  avatarPhotoUpdatedAt?: number;
   createdAt: number;
   accountStatus?: AccountStatus;
   approvedAt?: number;

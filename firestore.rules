@@ -126,7 +126,7 @@ service cloud.firestore {
                'uid', 'username', 'name', 'email', 'role',
                'pin', 'pinHash', 'pinSalt', 'hasPin',
                'fcmToken', 'workStatus', 'offWorkAt', 'lastActiveAt', 'lastActionAt', 'lastHeartbeatAt', 'clockedInAt',
-               'autoClockOutReason', 'avatarEmoji', 'createdAt', 'updatedAt',
+               'autoClockOutReason', 'avatarEmoji', 'avatarPhoto', 'avatarPhotoUpdatedAt', 'createdAt', 'updatedAt',
                'accountStatus', 'approvedAt', 'approvedBy',
                'passwordResetRequested', 'passwordResetRequestedAt',
                'id', 'phone', 'phoneNumber', 'tel', 'lineId', 'line', 'status',
@@ -152,6 +152,8 @@ service cloud.firestore {
              (!('clockedInAt' in data) || data.clockedInAt == null || data.clockedInAt is number) &&
              (!('autoClockOutReason' in data) || data.autoClockOutReason == null || (data.autoClockOutReason is string && data.autoClockOutReason.size() < 500)) &&
              (!('avatarEmoji' in data) || data.avatarEmoji == null || (data.avatarEmoji is string && data.avatarEmoji.size() <= 20)) &&
+             (!('avatarPhoto' in data) || (data.avatarPhoto is string && data.avatarPhoto.matches('^data:image/jpeg;base64,.*') && data.avatarPhoto.size() < 60000)) &&
+             (!('avatarPhotoUpdatedAt' in data) || data.avatarPhotoUpdatedAt == null || data.avatarPhotoUpdatedAt is number || data.avatarPhotoUpdatedAt is timestamp) &&
              (!('createdAt' in data) || data.createdAt == null || data.createdAt is number || data.createdAt is timestamp) &&
              (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is number || data.updatedAt is timestamp) &&
              (!('accountStatus' in data) || data.accountStatus in ['pending', 'approved', 'rejected']) &&
@@ -234,11 +236,13 @@ service cloud.firestore {
           !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'accountStatus']) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'workStatus', 'offWorkAt', 'lastActiveAt', 'lastActionAt', 'lastHeartbeatAt',
-            'clockedInAt', 'autoClockOutReason', 'avatarEmoji', 'fcmToken', 'updatedAt',
-            'isOnline', 'online'
+            'clockedInAt', 'autoClockOutReason', 'avatarEmoji', 'avatarPhoto', 'avatarPhotoUpdatedAt',
+            'fcmToken', 'updatedAt', 'isOnline', 'online'
           ]) &&
           (!('workStatus' in request.resource.data) || request.resource.data.workStatus in ['working', 'off_work']) &&
           (!('avatarEmoji' in request.resource.data) || request.resource.data.avatarEmoji == null || (request.resource.data.avatarEmoji is string && request.resource.data.avatarEmoji.size() <= 20)) &&
+          (!('avatarPhoto' in request.resource.data) || (request.resource.data.avatarPhoto is string && request.resource.data.avatarPhoto.matches('^data:image/jpeg;base64,.*') && request.resource.data.avatarPhoto.size() < 60000)) &&
+          (!('avatarPhotoUpdatedAt' in request.resource.data) || request.resource.data.avatarPhotoUpdatedAt is number || request.resource.data.avatarPhotoUpdatedAt is timestamp) &&
           (!('fcmToken' in request.resource.data) || request.resource.data.fcmToken == null || (request.resource.data.fcmToken is string && request.resource.data.fcmToken.size() < 1024)) &&
           (!('autoClockOutReason' in request.resource.data) || request.resource.data.autoClockOutReason == null || (request.resource.data.autoClockOutReason is string && request.resource.data.autoClockOutReason.size() < 500))
         ) ||
