@@ -69,6 +69,7 @@ import {
   getDaysInCycle,
 } from '../lib/shiftScheduleService';
 import { AnimalAvatar } from './AnimalAvatar';
+import { MyPayslipsSection } from './MyPayslipsSection';
 
 const SECRET_REVEAL_TIMEOUT_MS = 30 * 1000; // 30 วินาที
 
@@ -966,6 +967,9 @@ export function MyProfilePage() {
           </div>
         )}
       </div>
+
+      {/* สลิปของฉัน (ดูและโหลดสลิปเงินเดือนที่ยืนยันแล้วของตัวเอง) */}
+      <MyPayslipsSection isVerifiedOwner={isVerifiedOwner} hrProfile={hrProfile} />
 
       {/* Category Cards (ก - ซ) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

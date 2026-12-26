@@ -494,12 +494,12 @@ service cloud.firestore {
     }
 
     match /payroll_slips/{slipId} {
-      allow read: if canHrRead();
+      allow read: if canHrRead() || (isSelf(resource.data.employeeId) && resource.data.status == 'confirmed');
       allow write: if canHrWrite();
     }
 
     match /tax_certificates/{docId} {
-      allow read: if canHrRead();
+      allow read: if canHrRead() || isSelf(resource.data.employeeId);
       allow write: if canHrWrite();
     }
 
