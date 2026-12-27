@@ -38,6 +38,7 @@ import {
   saveShiftPrefs, 
   fetchCycleSchedule, 
   saveCycleSchedule, 
+  ScheduleConflictError,
   getDaysInCycle, 
   exportScheduleToCsv,
   DEFAULT_SHIFT_TEMPLATES,
@@ -81,6 +82,8 @@ export function AdminShiftDashboard() {
   const [reloadTrigger, setReloadTrigger] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
+  const [loadedUpdatedAt, setLoadedUpdatedAt] = useState<number | null>(null);
+  const [hasConflict, setHasConflict] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Modals & Popovers
@@ -115,6 +118,8 @@ export function AdminShiftDashboard() {
           setTemplates(loadedTemplates);
           setPrefs(loadedPrefs);
           setScheduleDays(loadedSchedule.days || {});
+          setLoadedUpdatedAt(loadedSchedule.updatedAt ?? null);
+          setHasConflict(false);
           setIsDirty(false);
           setLoadError(false);
         }
@@ -183,14 +188,21 @@ export function AdminShiftDashboard() {
     setActiveCellPicker(null);
   };
 
-  // Save changes to Firestore
+  // Save changes to Firestore (with optimistic concurrency check via updatedAt)
   const handleSave = async () => {
     if (!isAdmin || !user || loadError || loading) return;
     setIsSaving(true);
     setStatusNotice(null);
 
     try {
-      await saveCycleSchedule(selectedCycleKey, scheduleDays, user.name || 'แอดมิน');
+      const nextUpdatedAt = await saveCycleSchedule(
+        selectedCycleKey,
+        scheduleDays,
+        user.name || 'แอดมิน',
+        loadedUpdatedAt
+      );
+      setLoadedUpdatedAt(nextUpdatedAt);
+      setHasConflict(false);
       setIsDirty(false);
       setStatusNotice({
         type: 'success',
@@ -198,11 +210,20 @@ export function AdminShiftDashboard() {
       });
       setTimeout(() => setStatusNotice(null), 4000);
     } catch (err) {
-      console.error('Save schedule error:', err);
-      setStatusNotice({
-        type: 'error',
-        message: 'เกิดข้อผิดพลาดในการบันทึกตารางกะ กรุณาลองใหม่อีกครั้ง',
-      });
+      if (err instanceof ScheduleConflictError) {
+        setHasConflict(true);
+        const byText = err.remoteUpdatedBy ? ` (แก้ไขล่าสุดโดย ${err.remoteUpdatedBy})` : '';
+        setStatusNotice({
+          type: 'error',
+          message: `ตารางกะรอบนี้มีการแก้ไขระหว่างที่คุณเปิดหน้านี้${byText} ระบบไม่อนุญาตให้บันทึกทับ กรุณากดโหลดใหม่`,
+        });
+      } else {
+        console.error('Save schedule error:', err);
+        setStatusNotice({
+          type: 'error',
+          message: 'เกิดข้อผิดพลาดในการบันทึกตารางกะ กรุณาลองใหม่อีกครั้ง',
+        });
+      }
     } finally {
       setIsSaving(false);
     }
@@ -588,13 +609,28 @@ export function AdminShiftDashboard() {
               )}
               <span>{statusNotice.message}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setStatusNotice(null)}
-              className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/5 text-slate-400 hover:text-slate-600"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {hasConflict && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusNotice(null);
+                    setReloadTrigger((c) => c + 1);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>โหลดใหม่</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setStatusNotice(null)}
+                className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/5 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         )}
 

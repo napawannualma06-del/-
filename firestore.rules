@@ -341,6 +341,71 @@ service cloud.firestore {
                     || (isSelf(resource.data.employeeId) && resource.data.status == 'pending');
     }
 
+    match /leave_requests/{leaveId} {
+      allow read: if canHrRead() || isSelf(resource.data.employeeId);
+      allow create: if isStaff()
+                    && isSelf(request.resource.data.employeeId)
+                    && hasOnlyAllowedFields([
+                      'employeeId', 'employeeName', 'employeeUsername', 'employeeAvatarEmoji',
+                      'leaveType', 'startDate', 'endDate', 'dates', 'dayCount',
+                      'reason', 'shortNotice', 'overQuota', 'status',
+                      'reviewedBy', 'reviewedAt', 'adminComment', 'scheduleBackup',
+                      'createdAt', 'updatedAt'
+                    ])
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.employeeId is string
+                    && request.resource.data.employeeId.size() > 0
+                    && request.resource.data.employeeId.size() <= 128
+                    && request.resource.data.employeeName is string
+                    && request.resource.data.employeeName.size() > 0
+                    && request.resource.data.employeeName.size() <= 150
+                    && (!('employeeUsername' in request.resource.data) || request.resource.data.employeeUsername == null || (request.resource.data.employeeUsername is string && request.resource.data.employeeUsername.size() <= 100))
+                    && (!('employeeAvatarEmoji' in request.resource.data) || request.resource.data.employeeAvatarEmoji == null || (request.resource.data.employeeAvatarEmoji is string && request.resource.data.employeeAvatarEmoji.size() <= 20))
+                    && request.resource.data.leaveType in ['sick', 'personal', 'vacation', 'maternity', 'military']
+                    && request.resource.data.startDate is string
+                    && request.resource.data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+                    && request.resource.data.endDate is string
+                    && request.resource.data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+                    && request.resource.data.endDate >= request.resource.data.startDate
+                    && request.resource.data.dates is list
+                    && request.resource.data.dates.size() > 0
+                    && request.resource.data.dates.size() <= 366
+                    && request.resource.data.dates[0] is string
+                    && request.resource.data.dayCount is number
+                    && request.resource.data.dayCount == request.resource.data.dates.size()
+                    && request.resource.data.reason is string
+                    && request.resource.data.reason.size() > 0
+                    && request.resource.data.reason.size() <= 1000
+                    && request.resource.data.shortNotice is bool
+                    && request.resource.data.overQuota is bool
+                    && (!('reviewedBy' in request.resource.data) || request.resource.data.reviewedBy == null)
+                    && (!('reviewedAt' in request.resource.data) || request.resource.data.reviewedAt == null)
+                    && (!('adminComment' in request.resource.data) || request.resource.data.adminComment == null)
+                    && (!('scheduleBackup' in request.resource.data) || request.resource.data.scheduleBackup == null)
+                    && request.resource.data.createdAt is number
+                    && request.resource.data.updatedAt is number;
+      allow update: if canHrWrite()
+                    && hasOnlyAllowedFields([
+                      'employeeId', 'employeeName', 'employeeUsername', 'employeeAvatarEmoji',
+                      'leaveType', 'startDate', 'endDate', 'dates', 'dayCount',
+                      'reason', 'shortNotice', 'overQuota', 'status',
+                      'reviewedBy', 'reviewedAt', 'adminComment', 'scheduleBackup',
+                      'createdAt', 'updatedAt'
+                    ])
+                    && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['employeeId', 'dates', 'dayCount', 'createdAt'])
+                    && request.resource.data.employeeId == resource.data.employeeId
+                    && request.resource.data.dates == resource.data.dates
+                    && request.resource.data.dayCount == resource.data.dayCount
+                    && request.resource.data.createdAt == resource.data.createdAt
+                    && request.resource.data.status in ['pending', 'approved', 'rejected', 'cancelled']
+                    && (!('reviewedBy' in request.resource.data) || request.resource.data.reviewedBy == null || (request.resource.data.reviewedBy is string && request.resource.data.reviewedBy.size() <= 150))
+                    && (!('reviewedAt' in request.resource.data) || request.resource.data.reviewedAt == null || request.resource.data.reviewedAt is number)
+                    && (!('adminComment' in request.resource.data) || request.resource.data.adminComment == null || (request.resource.data.adminComment is string && request.resource.data.adminComment.size() <= 1000))
+                    && (!('scheduleBackup' in request.resource.data) || request.resource.data.scheduleBackup == null || request.resource.data.scheduleBackup is map)
+                    && request.resource.data.updatedAt is number;
+      allow delete: if isSelf(resource.data.employeeId) && resource.data.status == 'pending';
+    }
+
     match /technical_issues/{issueId} {
       allow read: if canViewAllTech() || isSelf(resource.data.reporterId);
       allow create: if isStaff()

@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, setDoc } from 'firebase/firestore';
 import { db } from './firebase';
 import { ShiftTemplate, EmployeeShiftPref, CycleScheduleDoc } from '../types';
 import { OTCycleInfo } from './otUtils';
@@ -178,16 +178,56 @@ export async function fetchCycleSchedule(cycleKey: string): Promise<CycleSchedul
   }
 }
 
+export class ScheduleConflictError extends Error {
+  remoteUpdatedAt?: number;
+  remoteUpdatedBy?: string;
+
+  constructor(message: string, remoteUpdatedAt?: number, remoteUpdatedBy?: string) {
+    super(message);
+    this.name = 'ScheduleConflictError';
+    this.remoteUpdatedAt = remoteUpdatedAt;
+    this.remoteUpdatedBy = remoteUpdatedBy;
+  }
+}
+
 export async function saveCycleSchedule(
   cycleKey: string,
   days: Record<string, Record<string, string>>,
-  updatedBy: string
-): Promise<void> {
-  await setDoc(doc(db, 'system_settings', `schedule_${cycleKey}`), {
+  updatedBy: string,
+  expectedUpdatedAt?: number | null
+): Promise<number> {
+  const docRef = doc(db, 'system_settings', `schedule_${cycleKey}`);
+  const now = Date.now();
+
+  if (expectedUpdatedAt !== undefined) {
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(docRef);
+      const remoteData = snap.exists() ? (snap.data() as CycleScheduleDoc) : null;
+      const remoteUpdatedAt = remoteData?.updatedAt ?? null;
+
+      if (remoteUpdatedAt !== expectedUpdatedAt) {
+        throw new ScheduleConflictError(
+          'มีผู้อื่นหรือระบบอนุมัติลาแก้ไขตารางกะรอบนี้ระหว่างที่คุณกำลังแก้ไข ระบบจึงไม่บันทึกทับ กรุณากดโหลดใหม่',
+          remoteUpdatedAt ?? undefined,
+          remoteData?.updatedBy
+        );
+      }
+
+      transaction.set(docRef, {
+        days,
+        updatedAt: now,
+        updatedBy,
+      });
+    });
+    return now;
+  }
+
+  await setDoc(docRef, {
     days,
-    updatedAt: Date.now(),
+    updatedAt: now,
     updatedBy,
   });
+  return now;
 }
 
 // ===============================================================

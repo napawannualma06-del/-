@@ -30,6 +30,7 @@ import {
   QrCode,
   Building2,
   CalendarCheck,
+  CalendarOff,
   Users,
   User,
   Shield
@@ -61,6 +62,9 @@ const OvertimeModal = lazy(() =>
 );
 const AdvanceModal = lazy(() =>
   import('./AdvanceModal').then((m) => ({ default: m.AdvanceModal }))
+);
+const LeaveModal = lazy(() =>
+  import('./LeaveModal').then((m) => ({ default: m.LeaveModal }))
 );
 const MessengerDirectoryModal = lazy(() =>
   import('./MessengerDirectoryModal').then((m) => ({ default: m.MessengerDirectoryModal }))
@@ -168,6 +172,9 @@ export function Layout() {
   const [showAdvanceModal, setShowAdvanceModal] = useState(false);
   const [advanceDefaultTab, setAdvanceDefaultTab] = useState<'my' | 'admin' | 'new'>('my');
   const [pendingAdvanceCount, setPendingAdvanceCount] = useState(0);
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const [leaveDefaultTab, setLeaveDefaultTab] = useState<'my' | 'new'>('my');
+  const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
   const [showToolsDropdown, setShowToolsDropdown] = useState(false);
   const toolsDropdownRef = useRef<HTMLDivElement | null>(null);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
@@ -199,6 +206,7 @@ export function Layout() {
     manageRoles,
     viewOTAdmin,
     viewAdvanceAdmin,
+    viewAllLeave,
     viewAllTechnicalIssues,
     editHRPrivate,
   } = usePermissions();
@@ -296,6 +304,7 @@ export function Layout() {
       setPendingTechCount(0);
       setPendingOTCount(0);
       setPendingAdvanceCount(0);
+      setPendingLeaveCount(0);
       setTechNotifications([]);
       return;
     }
@@ -317,6 +326,10 @@ export function Layout() {
     const advanceQuery = viewAdvanceAdmin
       ? query(collection(db, 'advance_requests'), where('status', '==', 'pending'))
       : query(collection(db, 'advance_requests'), where('employeeId', '==', user.uid));
+
+    const leaveQuery = viewAllLeave
+      ? query(collection(db, 'leave_requests'), where('status', '==', 'pending'))
+      : query(collection(db, 'leave_requests'), where('employeeId', '==', user.uid));
 
     // Load pending badge counts once on mount/user change via getDocs (no continuous listeners, 5-minute cooldown)
     const loadBadgeCounts = async () => {
@@ -371,6 +384,18 @@ export function Layout() {
         });
         setPendingAdvanceCount(pendingAdv);
 
+        try {
+          const snapLeave = await getDocs(leaveQuery);
+          let pendingLv = 0;
+          snapLeave.forEach((doc) => {
+            const d = doc.data() as Record<string, any>;
+            if (d.status === 'pending') pendingLv++;
+          });
+          setPendingLeaveCount(pendingLv);
+        } catch {
+          // ignore if rules not yet deployed or transitioning
+        }
+
         if (editHRPrivate) {
           const pendingProfCount = await fetchPendingProfileRequestsCount().catch(() => 0);
           setPendingProfileReqCount(pendingProfCount);
@@ -390,9 +415,24 @@ export function Layout() {
         setPendingProfileReqCount(c);
       }
     };
+    const handleRefreshLeaveBadge = async () => {
+      try {
+        const snapLeave = await getDocs(leaveQuery);
+        let pendingLv = 0;
+        snapLeave.forEach((doc) => {
+          const d = doc.data() as Record<string, any>;
+          if (d.status === 'pending') pendingLv++;
+        });
+        setPendingLeaveCount(pendingLv);
+      } catch {
+        // ignore
+      }
+    };
     window.addEventListener('hr-profile-requests-updated', handleRefreshProfileReqBadge);
+    window.addEventListener('leave-requests-updated', handleRefreshLeaveBadge);
     return () => {
       window.removeEventListener('hr-profile-requests-updated', handleRefreshProfileReqBadge);
+      window.removeEventListener('leave-requests-updated', handleRefreshLeaveBadge);
     };
   }, [
     user?.uid,
@@ -401,6 +441,7 @@ export function Layout() {
     viewAllTechnicalIssues,
     viewOTAdmin,
     viewAdvanceAdmin,
+    viewAllLeave,
     editHRPrivate,
   ]);
 
@@ -432,6 +473,15 @@ export function Layout() {
       setShowAdvanceModal(true);
     };
 
+    const handleOpenLeave = (e: any) => {
+      if (e.detail?.tab === 'new' || e.detail?.tab === 'my') {
+        setLeaveDefaultTab(e.detail.tab);
+      } else {
+        setLeaveDefaultTab('my');
+      }
+      setShowLeaveModal(true);
+    };
+
     const handleOpenMessenger = (e: any) => {
       if (e.detail?.province) {
         setMessengerInitialProvince(e.detail.province);
@@ -456,12 +506,14 @@ export function Layout() {
     window.addEventListener('open-refinance-guide', handleOpenRefinance);
     window.addEventListener('open-ot-modal', handleOpenOT);
     window.addEventListener('open-advance-modal', handleOpenAdvance);
+    window.addEventListener('open-leave-modal', handleOpenLeave);
     window.addEventListener('open-messenger-modal', handleOpenMessenger);
     window.addEventListener('open-employee-qr-modal', handleOpenEmployeeQR);
     return () => {
       window.removeEventListener('open-refinance-guide', handleOpenRefinance);
       window.removeEventListener('open-ot-modal', handleOpenOT);
       window.removeEventListener('open-advance-modal', handleOpenAdvance);
+      window.removeEventListener('open-leave-modal', handleOpenLeave);
       window.removeEventListener('open-messenger-modal', handleOpenMessenger);
       window.removeEventListener('open-employee-qr-modal', handleOpenEmployeeQR);
     };
@@ -617,19 +669,19 @@ export function Layout() {
                       'relative inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
                       showToolsDropdown
                         ? 'bg-indigo-600 text-white shadow-2xs'
-                        : (pendingOTCount > 0 || pendingAdvanceCount > 0 || pendingTechCount > 0)
+                        : (pendingOTCount > 0 || pendingAdvanceCount > 0 || pendingLeaveCount > 0 || pendingTechCount > 0)
                         ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/25'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     )}
-                    title="บริการและคำขอ (OT, เบิกแอดวานซ์, เรทผ่อน, แจ้งปัญหา)"
+                    title="บริการและคำขอ (OT, ขอลางาน, เบิกแอดวานซ์, เรทผ่อน, แจ้งปัญหา)"
                   >
                     <Layers className={clsx("w-4 h-4 shrink-0", showToolsDropdown ? "text-white" : "text-indigo-500")} />
                     <span className="hidden xl:inline">บริการ & คำขอ</span>
                     
                     {/* Badge รวมเตือนรายการรอดำเนินการ */}
-                    {(pendingOTCount > 0 || pendingAdvanceCount > 0 || pendingTechCount > 0) && (
+                    {(pendingOTCount > 0 || pendingAdvanceCount > 0 || pendingLeaveCount > 0 || pendingTechCount > 0) && (
                       <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
-                        {(pendingOTCount + pendingAdvanceCount) + pendingTechCount}
+                        {pendingOTCount + pendingAdvanceCount + pendingLeaveCount + pendingTechCount}
                       </span>
                     )}
 
@@ -725,6 +777,37 @@ export function Layout() {
                         {pendingOTCount > 0 && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0 tabular-nums">
                             {pendingOTCount}
+                          </span>
+                        )}
+                      </button>
+
+                      {/* 3. ขอลางาน */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowToolsDropdown(false);
+                          setLeaveDefaultTab('my');
+                          setShowLeaveModal(true);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="p-2 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-600 dark:text-teal-400 shrink-0">
+                            <CalendarOff className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-teal-600 dark:group-hover:text-teal-400">
+                              ขอลางาน
+                            </span>
+                            <span className="text-[11px] text-slate-400 block truncate">
+                              ลาป่วย ลากิจ พักร้อน ลาคลอด · ดูโควต้า
+                            </span>
+                          </div>
+                        </div>
+
+                        {pendingLeaveCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-600 text-white shrink-0 tabular-nums">
+                            {pendingLeaveCount}
                           </span>
                         )}
                       </button>
@@ -1189,6 +1272,17 @@ export function Layout() {
         </Suspense>
       )}
 
+      {/* Employee Leave Request Modal */}
+      {user && showLeaveModal && (
+        <Suspense fallback={<ModalLoadingFallback />}>
+          <LeaveModal
+            isOpen={showLeaveModal}
+            onClose={() => setShowLeaveModal(false)}
+            defaultTab={leaveDefaultTab}
+          />
+        </Suspense>
+      )}
+
       {/* Employee QR Code & Peer Repayment Modal */}
       {showEmployeeQRModal && (
         <Suspense fallback={<ModalLoadingFallback />}>
@@ -1318,6 +1412,7 @@ export function Layout() {
           user={user}
           pendingOTCount={pendingOTCount}
           pendingAdvanceCount={pendingAdvanceCount}
+          pendingLeaveCount={pendingLeaveCount}
           pendingTechCount={pendingTechCount}
           pendingProfileReqCount={pendingProfileReqCount}
           pendingAccessReqCount={pendingAccessReqCount}
@@ -1328,6 +1423,10 @@ export function Layout() {
           onOpenAdvance={() => {
             setAdvanceDefaultTab(viewAdvanceAdmin ? 'admin' : 'my');
             setShowAdvanceModal(true);
+          }}
+          onOpenLeave={() => {
+            setLeaveDefaultTab('my');
+            setShowLeaveModal(true);
           }}
           onOpenShift={() => {
             setShowShiftModal(true);

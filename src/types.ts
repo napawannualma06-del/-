@@ -208,6 +208,32 @@ export interface AdvanceRequest {
   updatedAt: number;
 }
 
+export type LeaveType = 'sick' | 'personal' | 'vacation' | 'maternity' | 'military';
+export type LeaveStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface LeaveRequest {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeUsername?: string;
+  employeeAvatarEmoji?: string;
+  leaveType: LeaveType;
+  startDate: string;          // YYYY-MM-DD
+  endDate: string;            // YYYY-MM-DD
+  dates: string[];            // รายการวันที่นับจริง (YYYY-MM-DD)
+  dayCount: number;           // จำนวนวันที่นับจริง
+  reason: string;
+  shortNotice: boolean;       // แจ้งล่วงหน้าไม่ถึง 3 วัน (สำหรับลากิจ/พักร้อน)
+  overQuota: boolean;         // เกินโควต้าประจำปี
+  status: LeaveStatus;        // 'pending' | 'approved' | 'rejected' | 'cancelled'
+  reviewedBy?: string | null;
+  reviewedAt?: number | null;
+  adminComment?: string | null;
+  scheduleBackup?: Record<string, string | null> | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type PromptPayTargetType = 'phone' | 'id_card' | 'bank_account' | 'other';
 
 export interface EmployeePaymentMethod {

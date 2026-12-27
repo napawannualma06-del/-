@@ -31,7 +31,16 @@ import {
   X,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  runTransaction,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import { format } from 'date-fns';
 import { clsx } from 'clsx';
 import type ExcelJS from 'exceljs';
@@ -72,6 +81,7 @@ import {
   fetchPayrollSlip,
   getDefaultPayDate,
   getDefaultPayrollSettings,
+  getPayrollSlipDocId,
   getYearFromCycleKey,
   round2,
   savePayrollSettings,
@@ -253,6 +263,16 @@ export function AdminPayrollDashboard() {
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [syncingDraftPayDates, setSyncingDraftPayDates] = useState<boolean>(false);
+  const [confirmSyncDraftsState, setConfirmSyncDraftsState] = useState<{
+    cycleKey: string;
+    targetPayDate: string;
+    targets: Array<{
+      employeeId: string;
+      employeeName: string;
+      currentPayDate: string;
+    }>;
+  } | null>(null);
 
   // PDF Preview & Download States
   const [previewSlipData, setPreviewSlipData] = useState<{
@@ -310,6 +330,7 @@ export function AdminPayrollDashboard() {
     setIsHrUnlocked(false);
     setHrUnlockedEmail(null);
     setActiveEmployeeId(null);
+    setConfirmSyncDraftsState(null);
     setPreviewSlipData(null);
     setSinglePrintJob(null);
     setBatchPrintJobs([]);
@@ -395,6 +416,7 @@ export function AdminPayrollDashboard() {
   useEffect(() => {
     const saved = settings.defaultPayDates?.[selectedCycleKey];
     setPayDate(saved || getDefaultPayDate(selectedCycleKey));
+    setConfirmSyncDraftsState(null);
   }, [selectedCycleKey, settings.defaultPayDates]);
 
   // Active employees excluding rejected and notEmployee
@@ -455,12 +477,6 @@ export function AdminPayrollDashboard() {
           nextMap[uid] = data;
         });
         setRowDataMap(nextMap);
-
-        // If any existing slip in this cycle has a payDate, sync if not set
-        const firstSlipWithDate = entries.find(([, d]) => d.slip?.payDate)?.[1].slip?.payDate;
-        if (firstSlipWithDate && !settings.defaultPayDates?.[selectedCycleKey]) {
-          setPayDate(firstSlipWithDate);
-        }
       } catch (err: any) {
         console.error('Error loading payroll rows:', err);
         if (!isCancelled) {
@@ -640,6 +656,173 @@ export function AdminPayrollDashboard() {
     });
     return m;
   }, [rowDataMap]);
+
+  const normalizedPayDate = (payDate || '').trim();
+  const isPayDateValid = /^\d{4}-\d{2}-\d{2}$/.test(normalizedPayDate);
+
+  // Detect saved slips in selected cycle whose payDate differs from top payDate input (from existing rowDataMap only)
+  const mismatchedPayDateSlips = useMemo(() => {
+    if (
+      !isHrUnlocked ||
+      baseLoading ||
+      rowsLoading ||
+      baseLoadError ||
+      Boolean(rowsLoadError) ||
+      !isPayDateValid
+    ) {
+      return [];
+    }
+
+    const empMap = new Map(visibleEmployees.map((emp) => [emp.uid, emp]));
+    const results: Array<{
+      employeeId: string;
+      employeeName: string;
+      slipPayDate: string;
+      status: 'draft' | 'confirmed';
+    }> = [];
+
+    Object.entries(rowDataMap).forEach(([uid, data]) => {
+      const slip = data?.slip;
+      if (!slip) return;
+      if (slip.cycleKey !== selectedCycleKey) return;
+      if (slip.status !== 'draft' && slip.status !== 'confirmed') return;
+
+      const slipDate = (slip.payDate || '').trim();
+      if (slipDate === normalizedPayDate) return;
+
+      const emp = empMap.get(uid);
+      const profile = profiles[uid];
+      const employeeName =
+        profile?.fullName ||
+        slip.snapshot?.fullName ||
+        slip.employeeName ||
+        emp?.name ||
+        uid;
+
+      results.push({
+        employeeId: slip.employeeId || uid,
+        employeeName,
+        slipPayDate: slipDate,
+        status: slip.status,
+      });
+    });
+
+    results.sort((a, b) => a.employeeName.localeCompare(b.employeeName, 'th'));
+    return results;
+  }, [
+    isHrUnlocked,
+    baseLoading,
+    rowsLoading,
+    baseLoadError,
+    rowsLoadError,
+    isPayDateValid,
+    normalizedPayDate,
+    rowDataMap,
+    selectedCycleKey,
+    visibleEmployees,
+    profiles,
+  ]);
+
+  const mismatchedDraftSlips = useMemo(
+    () => mismatchedPayDateSlips.filter((item) => item.status === 'draft'),
+    [mismatchedPayDateSlips]
+  );
+
+  const mismatchedConfirmedSlips = useMemo(
+    () => mismatchedPayDateSlips.filter((item) => item.status === 'confirmed'),
+    [mismatchedPayDateSlips]
+  );
+
+  const handleRequestSyncDraftPayDates = () => {
+    if (
+      !editHRPrivate ||
+      !isHrUnlocked ||
+      baseLoading ||
+      rowsLoading ||
+      baseLoadError ||
+      Boolean(rowsLoadError) ||
+      syncingDraftPayDates ||
+      !isPayDateValid ||
+      mismatchedDraftSlips.length === 0
+    ) {
+      return;
+    }
+
+    setConfirmSyncDraftsState({
+      cycleKey: selectedCycleKey,
+      targetPayDate: normalizedPayDate,
+      targets: mismatchedDraftSlips.map((item) => ({
+        employeeId: item.employeeId,
+        employeeName: item.employeeName,
+        currentPayDate: item.slipPayDate,
+      })),
+    });
+  };
+
+  const handleConfirmSyncDraftPayDates = async () => {
+    if (
+      !confirmSyncDraftsState ||
+      !editHRPrivate ||
+      !isHrUnlocked ||
+      syncingDraftPayDates
+    ) {
+      return;
+    }
+
+    const { cycleKey, targetPayDate, targets } = confirmSyncDraftsState;
+    if (!targetPayDate || !/^\d{4}-\d{2}-\d{2}$/.test(targetPayDate) || targets.length === 0) {
+      setConfirmSyncDraftsState(null);
+      return;
+    }
+
+    setSyncingDraftPayDates(true);
+    let updatedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+
+    try {
+      for (const target of targets) {
+        const slipId = getPayrollSlipDocId(cycleKey, target.employeeId);
+        const slipRef = doc(db, 'payroll_slips', slipId);
+        try {
+          const outcome = await runTransaction(db, async (transaction) => {
+            const snap = await transaction.get(slipRef);
+            if (!snap.exists()) {
+              return 'skipped' as const;
+            }
+            const data = snap.data() as Partial<PayrollSlip>;
+            if (data.status !== 'draft') {
+              return 'skipped' as const;
+            }
+            if ((data.payDate || '').trim() === targetPayDate) {
+              return 'skipped' as const;
+            }
+            transaction.update(slipRef, { payDate: targetPayDate });
+            return 'updated' as const;
+          });
+
+          if (outcome === 'updated') {
+            updatedCount += 1;
+          } else {
+            skippedCount += 1;
+          }
+        } catch (err) {
+          console.error(`Error syncing draft payDate for payroll_slips/${slipId}:`, err);
+          failedCount += 1;
+        }
+      }
+
+      setConfirmSyncDraftsState(null);
+      setRowsReloadCount((c) => c + 1);
+      setSummaryReloadTrigger((c) => c + 1);
+      setStatusNotice({
+        type: failedCount > 0 ? 'error' : 'success',
+        message: `ปรับวันจ่ายของสลิปร่างเป็นวันที่ ${targetPayDate} เสร็จสิ้น: ปรับสำเร็จ ${updatedCount} ใบ, ข้าม ${skippedCount} ใบ, ไม่สำเร็จ ${failedCount} ใบ`,
+      });
+    } finally {
+      setSyncingDraftPayDates(false);
+    }
+  };
 
   // Execute offscreen single PDF generation when singlePrintJob mounts
   useEffect(() => {
@@ -1373,6 +1556,76 @@ export function AdminPayrollDashboard() {
             </div>
           </div>
 
+          {/* Warning banner when saved slips in selected cycle have payDate mismatching top payDate */}
+          {!baseLoading &&
+            !rowsLoading &&
+            !baseLoadError &&
+            !rowsLoadError &&
+            mismatchedPayDateSlips.length > 0 && (
+              <div className="px-4 py-3.5 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="font-bold leading-snug">
+                        พบสลิปในรอบนี้จำนวน {mismatchedPayDateSlips.length} ใบ ที่มีวันจ่ายเงินเดือนไม่ตรงกับวันจ่ายด้านบน ({normalizedPayDate})
+                      </div>
+                      {mismatchedConfirmedSlips.length > 0 && (
+                        <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                          สลิปที่ยืนยันแล้วต้องยกเลิกยืนยันก่อน จึงแก้วันจ่ายได้
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {mismatchedDraftSlips.length > 0 && editHRPrivate && isHrUnlocked && (
+                    <button
+                      type="button"
+                      disabled={syncingDraftPayDates || !isPayDateValid}
+                      onClick={handleRequestSyncDraftPayDates}
+                      className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 self-start"
+                    >
+                      <Calendar className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {syncingDraftPayDates
+                          ? 'กำลังปรับวันจ่ายสลิปร่าง...'
+                          : 'ปรับวันจ่ายของสลิปร่างให้ตรง'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <ul className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {mismatchedPayDateSlips.map((item) => (
+                    <li
+                      key={item.employeeId}
+                      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] bg-white/75 dark:bg-slate-900/50 border border-amber-200/80 dark:border-amber-800/70 rounded-lg px-2.5 py-1.5"
+                    >
+                      <span className="font-bold text-slate-900 dark:text-white break-words">
+                        {item.employeeName}
+                      </span>
+                      <span className="text-amber-800 dark:text-amber-300">
+                        วันจ่ายในสลิป:{' '}
+                        <span className="font-mono font-bold">
+                          {item.slipPayDate || 'ไม่ระบุ'}
+                        </span>
+                      </span>
+                      <span
+                        className={clsx(
+                          'inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border',
+                          item.status === 'confirmed'
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/80 dark:text-amber-200 dark:border-amber-700'
+                        )}
+                      >
+                        {item.status === 'confirmed' ? 'ยืนยันแล้ว' : 'ร่าง'}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
           {baseLoading || rowsLoading ? (
             <div className="p-12 text-center text-slate-400 dark:text-slate-500 text-sm">
               <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-500" />
@@ -1775,6 +2028,85 @@ export function AdminPayrollDashboard() {
           isHrUnlocked={isHrUnlocked}
           onClose={() => setPreviewSlipData(null)}
         />
+      )}
+
+      {/* MODAL 5: Confirm Sync Draft Slip Pay Dates Modal */}
+      {confirmSyncDraftsState && editHRPrivate && isHrUnlocked && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => {
+            if (!syncingDraftPayDates) {
+              setConfirmSyncDraftsState(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-bold text-sm">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>ยืนยันการปรับวันจ่ายของสลิปร่าง</span>
+              </div>
+              <button
+                type="button"
+                disabled={syncingDraftPayDates}
+                onClick={() => setConfirmSyncDraftsState(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700 dark:text-slate-200">
+              <p className="leading-relaxed">
+                ต้องการปรับวันจ่ายเงินเดือนของสลิปสถานะ{' '}
+                <strong className="text-amber-700 dark:text-amber-300">ร่าง</strong> จำนวน{' '}
+                <strong className="text-slate-900 dark:text-white">
+                  {confirmSyncDraftsState.targets.length} ใบ
+                </strong>{' '}
+                เป็นวันที่{' '}
+                <strong className="font-mono text-indigo-700 dark:text-indigo-300">
+                  {confirmSyncDraftsState.targetPayDate}
+                </strong>{' '}
+                ใช่หรือไม่?
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                ระบบจะตรวจสอบสถานะล่าสุดของสลิปแต่ละใบก่อนบันทึก และอัปเดตเฉพาะช่องวันจ่ายเงินเดือน (payDate) หากสลิปใดถูกยืนยันไปแล้วจะข้ามโดยอัตโนมัติ
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={syncingDraftPayDates}
+                onClick={() => setConfirmSyncDraftsState(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={syncingDraftPayDates}
+                onClick={handleConfirmSyncDraftPayDates}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {syncingDraftPayDates ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>กำลังปรับวันจ่าย...</span>
+                  </>
+                ) : (
+                  <>
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>ยืนยันปรับวันจ่าย</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Offscreen Render Container for Single PDF Download */}

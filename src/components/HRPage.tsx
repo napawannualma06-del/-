@@ -4,6 +4,7 @@ import {
   Users,
   Briefcase,
   CalendarCheck,
+  CalendarOff,
   FileText,
   Clock,
   Banknote,
@@ -18,9 +19,10 @@ import { AdminShiftDashboard } from './AdminShiftDashboard';
 import { AdminPayrollDashboard } from './AdminPayrollDashboard';
 import { AdminOTDashboard } from './AdminOTDashboard';
 import { AdminAdvanceDashboard } from './AdminAdvanceDashboard';
+import { AdminLeaveDashboard } from './AdminLeaveDashboard';
 import { UserManagementModal } from './UserManagementModal';
 
-type HRTabKey = 'employees_info' | 'shifts' | 'payroll' | 'ot' | 'advance' | 'manage_users';
+type HRTabKey = 'employees_info' | 'shifts' | 'payroll' | 'ot' | 'leave' | 'advance' | 'manage_users';
 
 const HR_TAB_STORAGE_KEY = 'hr_page_active_tab';
 
@@ -29,6 +31,7 @@ const VALID_TABS: HRTabKey[] = [
   'shifts',
   'payroll',
   'ot',
+  'leave',
   'advance',
   'manage_users',
 ];
@@ -41,6 +44,7 @@ export function HRPage() {
     viewHRPrivate,
     viewShiftsAdmin,
     viewOTAdmin,
+    viewAllLeave,
     viewAdvanceAdmin,
     manageUsers,
   } = usePermissions();
@@ -51,10 +55,11 @@ export function HRPage() {
     if (viewShiftsAdmin) list.push('shifts');
     if (viewHRPrivate) list.push('payroll');
     if (viewOTAdmin) list.push('ot');
+    if (viewAllLeave) list.push('leave');
     if (viewAdvanceAdmin) list.push('advance');
     if (manageUsers) list.push('manage_users');
     return list;
-  }, [viewHRPrivate, viewShiftsAdmin, viewOTAdmin, viewAdvanceAdmin, manageUsers]);
+  }, [viewHRPrivate, viewShiftsAdmin, viewOTAdmin, viewAllLeave, viewAdvanceAdmin, manageUsers]);
 
   const [activeTab, setActiveTab] = useState<HRTabKey>(() => {
     try {
@@ -124,6 +129,8 @@ export function HRPage() {
                   ? 'ตั้งค่าตัวคูณ OT รายการเงินได้/หัก คำนวณและดาวน์โหลดสลิปเงินเดือน PDF'
                   : resolvedTab === 'ot'
                   ? 'ตรวจอนุมัติ สรุปยอดชั่วโมง OT รายบุคคล และส่งออกไฟล์ Excel (ตัดรอบทุกวันที่ 25)'
+                  : resolvedTab === 'leave'
+                  ? 'อนุมัติ ไม่อนุมัติ ยกเลิกใบลา เชื่อมตารางกะอัตโนมัติ และสรุปวันลารายคนประจำปี'
                   : resolvedTab === 'advance'
                   ? 'ตรวจอนุมัติเบิกเงินแอดวานซ์ โอนเงิน แนบสลิป และส่งออกไฟล์ Excel (ตัดรอบทุกวันที่ 25)'
                   : 'จัดการบัญชีพนักงาน อนุมัติผู้สมัครใหม่ และตั้งค่าสิทธิ์การใช้งาน'}
@@ -197,6 +204,22 @@ export function HRPage() {
               </button>
             )}
 
+            {viewAllLeave && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('leave')}
+                className={clsx(
+                  'px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0',
+                  resolvedTab === 'leave'
+                    ? 'bg-white dark:bg-slate-900 text-teal-600 dark:text-teal-400 shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                <CalendarOff className="w-3.5 h-3.5 shrink-0" />
+                <span>ลา</span>
+              </button>
+            )}
+
             {viewAdvanceAdmin && (
               <button
                 type="button"
@@ -242,6 +265,7 @@ export function HRPage() {
       {resolvedTab === 'shifts' && viewShiftsAdmin && <AdminShiftDashboard />}
       {resolvedTab === 'payroll' && viewHRPrivate && <AdminPayrollDashboard />}
       {resolvedTab === 'ot' && viewOTAdmin && <AdminOTDashboard />}
+      {resolvedTab === 'leave' && viewAllLeave && <AdminLeaveDashboard />}
       {resolvedTab === 'advance' && viewAdvanceAdmin && <AdminAdvanceDashboard />}
 
       {resolvedTab === 'manage_users' && manageUsers && (

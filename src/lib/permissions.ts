@@ -125,6 +125,8 @@ export type PermissionKey =
   | 'manageShifts'
   | 'viewAdvanceAdmin'
   | 'approveAdvance'
+  | 'viewAllLeave'
+  | 'approveLeave'
   | 'viewHRPrivate'
   | 'editHRPrivate'
   | 'manageUsers'
@@ -188,6 +190,17 @@ export const PERMISSION_RULES: Record<PermissionKey, PermissionRuleDefinition> =
     roles: ['hr', 'super'],
     menuName: 'อนุมัติเบิกเงิน & แนบสลิป',
     description: 'อนุมัติ ปฏิเสธ และแนบสลิปโอนเงินเบิกล่วงหน้า',
+  },
+  viewAllLeave: {
+    roles: ['hr', 'executive', 'super'],
+    readOnlyRoles: ['executive'],
+    menuName: 'ลางานรวมทุกคน (หน้า HR)',
+    description: 'ดูรายการขอลางานและสรุปวันลาของพนักงานทั้งหมดในระบบ',
+  },
+  approveLeave: {
+    roles: ['hr', 'super'],
+    menuName: 'อนุมัติ / ยกเลิกการลางาน',
+    description: 'อนุมัติ ไม่อนุมัติ และยกเลิกใบลาที่อนุมัติแล้วพร้อมอัปเดตตารางกะ',
   },
   viewHRPrivate: {
     roles: ['hr', 'executive', 'super'],
@@ -284,6 +297,8 @@ export interface PermissionsResult {
   manageShifts: boolean;
   viewAdvanceAdmin: boolean;
   approveAdvance: boolean;
+  viewAllLeave: boolean;
+  approveLeave: boolean;
   viewHRPrivate: boolean;
   editHRPrivate: boolean;
   manageUsers: boolean;
@@ -361,6 +376,10 @@ export function computePermissions(
   const viewAdvanceAdmin = can(PERMISSION_RULES.viewAdvanceAdmin.roles);
   const approveAdvance = can(PERMISSION_RULES.approveAdvance.roles);
 
+  // 4.5 ลางาน: hr, super อนุมัติ/ยกเลิกได้; executive ดูอย่างเดียว
+  const viewAllLeave = can(PERMISSION_RULES.viewAllLeave.roles);
+  const approveLeave = can(PERMISSION_RULES.approveLeave.roles);
+
   // 5. viewHRPrivate / payroll / 50 ทวิ / สรุปรายปี: hr, super เขียนได้; executive ดูอย่างเดียว ไม่มีปุ่มบันทึก/ยืนยัน/ลบ
   const viewHRPrivate = can(PERMISSION_RULES.viewHRPrivate.roles);
   const editHRPrivate = can(PERMISSION_RULES.editHRPrivate.roles);
@@ -378,7 +397,7 @@ export function computePermissions(
 
   // 9. HRPage: เข้าได้ถ้ามีสิทธิ์อย่างน้อย 1 แท็บ
   const canAccessHRPage =
-    viewHRPrivate || viewShiftsAdmin || viewOTAdmin || viewAdvanceAdmin || manageUsers;
+    viewHRPrivate || viewShiftsAdmin || viewOTAdmin || viewAdvanceAdmin || viewAllLeave || manageUsers;
 
   // ข้อ 3: คนที่เข้าด้วย Google (user.authMethod === 'google' และอีเมลตรงกับ authEmail) และมีสิทธิ์ hr, super หรือ executive ให้ปลดล็อกหน้า HR/เงินเดือนได้โดยไม่ต้องใส่รหัสผ่านแอดมิน
   const canAutoUnlockHRByGoogle =
@@ -407,6 +426,8 @@ export function computePermissions(
     manageShifts,
     viewAdvanceAdmin,
     approveAdvance,
+    viewAllLeave,
+    approveLeave,
     viewHRPrivate,
     editHRPrivate,
     manageUsers,

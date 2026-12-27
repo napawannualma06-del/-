@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   ChevronRight,
   CalendarCheck,
+  CalendarOff,
   Users,
   User,
   Shield
@@ -32,11 +33,13 @@ interface MobileBottomNavProps {
   user: any;
   pendingOTCount: number;
   pendingAdvanceCount: number;
+  pendingLeaveCount?: number;
   pendingTechCount: number;
   pendingProfileReqCount?: number;
   pendingAccessReqCount?: number;
   onOpenOT: () => void;
   onOpenAdvance: () => void;
+  onOpenLeave?: () => void;
   onOpenShift?: () => void;
   onOpenRefinance: () => void;
   onOpenMessenger: () => void;
@@ -54,11 +57,13 @@ export function MobileBottomNav({
   user,
   pendingOTCount,
   pendingAdvanceCount,
+  pendingLeaveCount = 0,
   pendingTechCount,
   pendingProfileReqCount = 0,
   pendingAccessReqCount = 0,
   onOpenOT,
   onOpenAdvance,
+  onOpenLeave,
   onOpenShift,
   onOpenRefinance,
   onOpenMessenger,
@@ -73,7 +78,7 @@ export function MobileBottomNav({
 }: MobileBottomNavProps) {
   const location = useLocation();
   const [showDrawer, setShowDrawer] = useState(false);
-  const totalAlertCount = pendingOTCount + pendingAdvanceCount + pendingTechCount;
+  const totalAlertCount = pendingOTCount + pendingAdvanceCount + pendingLeaveCount + pendingTechCount;
   const {
     effectiveSystemRole,
     viewAdminDashboard,
@@ -411,6 +416,35 @@ export function MobileBottomNav({
                   </div>
                   <span className="text-[10px] text-slate-400 block truncate mt-0.5">
                     บันทึกเวลาล่วงเวลา
+                  </span>
+                </div>
+              </button>
+
+              {/* 2.5 ขอลางาน */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDrawer(false);
+                  if (onOpenLeave) onOpenLeave();
+                }}
+                className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-teal-300 dark:hover:border-teal-700"
+              >
+                <div className="p-2 rounded-xl bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-400 shrink-0">
+                  <CalendarOff className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-teal-600 transition-colors">
+                      ขอลางาน
+                    </span>
+                    {pendingLeaveCount > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-teal-600 text-white animate-pulse">
+                        {pendingLeaveCount}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[10px] text-slate-400 block truncate mt-0.5">
+                    ลาป่วย ลากิจ พักร้อน
                   </span>
                 </div>
               </button>
