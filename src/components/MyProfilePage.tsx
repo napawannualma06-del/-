@@ -1,34 +1,27 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Banknote,
-  BookOpen,
   Briefcase,
-  Building2,
   Calendar,
   CalendarCheck,
+  CalendarOff,
   CheckCircle2,
   Clock,
-  CreditCard,
   Edit3,
   Eye,
   EyeOff,
-  FileCheck2,
-  HeartHandshake,
-  KeyRound,
-  Lock,
-  LogOut,
-  Phone,
+  FileText,
+  LayoutGrid,
+  Receipt,
   RefreshCw,
   Save,
   ShieldAlert,
-  ShieldCheck,
-  Sparkles,
   User,
-  UserCheck,
   X,
 } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { clsx } from 'clsx';
 import { auth, db } from '../lib/firebase';
@@ -38,6 +31,7 @@ import {
   EmployeeSelfSubmittedFields,
   HRPrivateData,
   HRProfile,
+  LeaveRequest,
   OvertimeRequest,
   ProfileMaskedSummary,
   ProfileStatusDoc,
@@ -53,37 +47,75 @@ import {
   getProbationBadgeInfo,
   isEmployeeGoogleAuthUser,
   isHrAdminAuthUser,
-  maskPhoneLast4,
-  maskSensitiveNumber,
   signInEmployeeWithGoogle,
   signOutEmployeeGoogleSession,
   submitEmployeeProfileRequest,
   validateThaiIdCard13Digits,
 } from '../lib/hrService';
-import { getOTCycleFromDate } from '../lib/otUtils';
+import {
+  fetchMyLeaveRequests,
+  formatLocalDateISO,
+  formatThaiDate,
+  formatThaiDateRange,
+  getLeaveTypeConfig,
+} from '../lib/leaveService';
+import { getOTCycleFromDate, getOTCycleInfo, getOTTypeInfo } from '../lib/otUtils';
 import {
   DEFAULT_SHIFT_TEMPLATES,
-  SPECIAL_DAYS_CONFIG,
   fetchCycleSchedule,
   fetchShiftTemplates,
   getDaysInCycle,
 } from '../lib/shiftScheduleService';
 import { AnimalAvatar } from './AnimalAvatar';
 import { MyPayslipsSection } from './MyPayslipsSection';
+import { GoogleVerifyBanner } from './me/GoogleVerifyBanner';
+import { OverviewTab } from './me/OverviewTab';
+import { PersonalInfoTab } from './me/PersonalInfoTab';
+import { RequestsTab } from './me/RequestsTab';
+import {
+  ME_VALID_TABS,
+  MeTabKey,
+  MyRequestsBundle,
+  SecretFieldKey,
+  UnifiedRequestCategory,
+  UnifiedRequestItem,
+} from './me/types';
 
 const SECRET_REVEAL_TIMEOUT_MS = 30 * 1000; // 30 วินาที
 
-type SecretFieldKey =
-  | 'ssoNumber'
-  | 'accountNumber'
-  | 'phone'
-  | 'address'
-  | 'currentAddress'
-  | 'emergency'
-  | 'taxDeduction';
+function parseTabParam(raw: string | null): MeTabKey {
+  if (raw && (ME_VALID_TABS as readonly string[]).includes(raw)) {
+    return raw as MeTabKey;
+  }
+  return 'overview';
+}
+
+function getNextCycleKeyInfo(cycleKey: string) {
+  const [yStr, mStr] = cycleKey.split('-');
+  let y = Number(yStr);
+  let m = Number(mStr) + 1;
+  if (m > 12) {
+    m = 1;
+    y += 1;
+  }
+  return getOTCycleInfo(y, m);
+}
 
 export function MyProfilePage() {
   const { user, logout } = useStore();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: MeTabKey = parseTabParam(searchParams.get('tab'));
+
+  const handleSelectTab = useCallback(
+    (tab: MeTabKey) => {
+      if (tab === 'overview') {
+        setSearchParams({}, { replace: true });
+      } else {
+        setSearchParams({ tab }, { replace: true });
+      }
+    },
+    [setSearchParams]
+  );
 
   const [hrProfile, setHrProfile] = useState<HRProfile>(() =>
     getDefaultHRProfile(user?.name || '')
@@ -138,22 +170,31 @@ export function MyProfilePage() {
 
   // Current cycle info (26 - 25)
   const currentCycle = useMemo(() => {
-    const now = new Date();
-    const pad = (n: number) => n.toString().padStart(2, '0');
-    const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const todayStr = formatLocalDateISO(new Date());
     return getOTCycleFromDate(todayStr);
   }, []);
 
-  const cycleDays = useMemo(() => getDaysInCycle(currentCycle), [currentCycle]);
+  const nextCycle = useMemo(
+    () => getNextCycleKeyInfo(currentCycle.cycleKey),
+    [currentCycle.cycleKey]
+  );
 
-  // "งานของฉันรอบนี้" states
-  const [loadingWorkCycle, setLoadingWorkCycle] = useState(true);
+  const cycleDays = useMemo(() => getDaysInCycle(currentCycle), [currentCycle]);
+  const nextCycleDays = useMemo(() => getDaysInCycle(nextCycle), [nextCycle]);
+
+  // Schedule states
+  const [loadingSchedule, setLoadingSchedule] = useState(true);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [myShiftsMap, setMyShiftsMap] = useState<Record<string, string>>({});
+  const [nextCycleShiftsMap, setNextCycleShiftsMap] = useState<Record<string, string>>({});
   const [shiftTemplates, setShiftTemplates] = useState<ShiftTemplate[]>(DEFAULT_SHIFT_TEMPLATES);
-  const [approvedOtHours, setApprovedOtHours] = useState(0);
-  const [approvedOtCount, setApprovedOtCount] = useState(0);
-  const [approvedAdvanceTotal, setApprovedAdvanceTotal] = useState(0);
-  const [approvedAdvanceCount, setApprovedAdvanceCount] = useState(0);
+
+  // Own requests states (independent error handling per source, NO onSnapshot)
+  const [requestsBundle, setRequestsBundle] = useState<MyRequestsBundle>({
+    leave: { items: [], loading: true, error: null },
+    ot: { items: [], loading: true, error: null },
+    advance: { items: [], loading: true, error: null },
+  });
 
   // Form Modal state
   const [showFormModal, setShowFormModal] = useState(false);
@@ -199,75 +240,265 @@ export function MyProfilePage() {
     };
   }, [user?.uid, user?.name, reloadCount]);
 
-  // Load "งานของฉันรอบนี้" (Shift schedule, Approved OT in cycle, Approved Advance in cycle)
+  // Load shift schedule for current cycle (and next cycle only if no upcoming off day in current cycle)
+  const loadMySchedule = useCallback(async () => {
+    if (!user?.uid) return;
+    setLoadingSchedule(true);
+    setScheduleError(null);
+    try {
+      const [templates, scheduleDoc] = await Promise.all([
+        fetchShiftTemplates().catch(() => DEFAULT_SHIFT_TEMPLATES),
+        fetchCycleSchedule(currentCycle.cycleKey),
+      ]);
+
+      setShiftTemplates(templates);
+      const empShifts = scheduleDoc.days?.[user.uid] || {};
+      setMyShiftsMap(empShifts);
+
+      // Check if there is an upcoming off/holiday day left in current cycle
+      const todayStr = formatLocalDateISO(new Date());
+      const hasUpcomingOffInCurrent = cycleDays.some((d) => {
+        if (d.dateStr <= todayStr) return false;
+        const val = empShifts[d.dateStr];
+        return val === 'off' || val === 'holiday';
+      });
+
+      if (!hasUpcomingOffInCurrent) {
+        try {
+          const nextDoc = await fetchCycleSchedule(nextCycle.cycleKey);
+          setNextCycleShiftsMap(nextDoc.days?.[user.uid] || {});
+        } catch {
+          setNextCycleShiftsMap({});
+        }
+      } else {
+        setNextCycleShiftsMap({});
+      }
+    } catch (err) {
+      console.error('Error loading shift schedule:', err);
+      setScheduleError('ไม่สามารถโหลดตารางกะได้ กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setLoadingSchedule(false);
+    }
+  }, [user?.uid, currentCycle.cycleKey, nextCycle.cycleKey, cycleDays]);
+
+  // Independent loaders for Leave, OT, and Advance (where('employeeId', '==', user.uid) + limit(300))
+  const loadMyLeaves = useCallback(async () => {
+    if (!user?.uid) return;
+    setRequestsBundle((prev) => ({
+      ...prev,
+      leave: { ...prev.leave, loading: true, error: null },
+    }));
+    try {
+      const list = await fetchMyLeaveRequests(user.uid);
+      setRequestsBundle((prev) => ({
+        ...prev,
+        leave: { items: list, loading: false, error: null },
+      }));
+    } catch (err) {
+      console.error('Error loading my leave requests:', err);
+      setRequestsBundle((prev) => ({
+        ...prev,
+        leave: {
+          ...prev.leave,
+          loading: false,
+          error: 'โหลดรายการใบลาไม่สำเร็จ กรุณาลองใหม่',
+        },
+      }));
+    }
+  }, [user?.uid]);
+
+  const loadMyOT = useCallback(async () => {
+    if (!user?.uid) return;
+    setRequestsBundle((prev) => ({
+      ...prev,
+      ot: { ...prev.ot, loading: true, error: null },
+    }));
+    try {
+      const q = query(
+        collection(db, 'overtime_requests'),
+        where('employeeId', '==', user.uid),
+        limit(300)
+      );
+      const snap = await getDocs(q);
+      const list: OvertimeRequest[] = [];
+      snap.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...(docSnap.data() as Omit<OvertimeRequest, 'id'>) });
+      });
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setRequestsBundle((prev) => ({
+        ...prev,
+        ot: { items: list, loading: false, error: null },
+      }));
+    } catch (err) {
+      console.error('Error loading my OT requests:', err);
+      setRequestsBundle((prev) => ({
+        ...prev,
+        ot: {
+          ...prev.ot,
+          loading: false,
+          error: 'โหลดรายการ OT ไม่สำเร็จ กรุณาลองใหม่',
+        },
+      }));
+    }
+  }, [user?.uid]);
+
+  const loadMyAdvance = useCallback(async () => {
+    if (!user?.uid) return;
+    setRequestsBundle((prev) => ({
+      ...prev,
+      advance: { ...prev.advance, loading: true, error: null },
+    }));
+    try {
+      const q = query(
+        collection(db, 'advance_requests'),
+        where('employeeId', '==', user.uid),
+        limit(300)
+      );
+      const snap = await getDocs(q);
+      const list: AdvanceRequest[] = [];
+      snap.forEach((docSnap) => {
+        list.push({ id: docSnap.id, ...(docSnap.data() as Omit<AdvanceRequest, 'id'>) });
+      });
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setRequestsBundle((prev) => ({
+        ...prev,
+        advance: { items: list, loading: false, error: null },
+      }));
+    } catch (err) {
+      console.error('Error loading my advance requests:', err);
+      setRequestsBundle((prev) => ({
+        ...prev,
+        advance: {
+          ...prev.advance,
+          loading: false,
+          error: 'โหลดรายการเบิกล่วงหน้าไม่สำเร็จ กรุณาลองใหม่',
+        },
+      }));
+    }
+  }, [user?.uid]);
+
+  const loadAllRequests = useCallback(() => {
+    loadMyLeaves();
+    loadMyOT();
+    loadMyAdvance();
+  }, [loadMyLeaves, loadMyOT, loadMyAdvance]);
+
+  const handleRetrySource = useCallback(
+    (source: UnifiedRequestCategory) => {
+      if (source === 'leave') loadMyLeaves();
+      else if (source === 'ot') loadMyOT();
+      else loadMyAdvance();
+    },
+    [loadMyLeaves, loadMyOT, loadMyAdvance]
+  );
+
+  // Initial load & manual refresh
   useEffect(() => {
     if (!user?.uid) return;
-    let isCancelled = false;
+    loadMySchedule();
+    loadAllRequests();
+  }, [user?.uid, reloadCount, loadMySchedule, loadAllRequests]);
 
-    async function loadMyCycleWork() {
-      setLoadingWorkCycle(true);
-      try {
-        const otQ = query(
-          collection(db, 'overtime_requests'),
-          where('employeeId', '==', user!.uid),
-          where('cyclePeriod', '==', currentCycle.cycleKey)
-        );
-        const advQ = query(
-          collection(db, 'advance_requests'),
-          where('employeeId', '==', user!.uid),
-          where('cyclePeriod', '==', currentCycle.cycleKey)
-        );
+  // Auto-reload after closing Leave / OT / Advance modal (dispatched by Layout.tsx)
+  useEffect(() => {
+    if (!user?.uid) return;
 
-        const [templates, scheduleDoc, otSnap, advSnap] = await Promise.all([
-          fetchShiftTemplates().catch(() => DEFAULT_SHIFT_TEMPLATES),
-          fetchCycleSchedule(currentCycle.cycleKey).catch(() => ({ days: {} })),
-          getDocs(otQ),
-          getDocs(advQ),
-        ]);
-
-        if (isCancelled) return;
-
-        setShiftTemplates(templates);
-        const empShifts = scheduleDoc.days?.[user!.uid] || {};
-        setMyShiftsMap(empShifts);
-
-        let otHrs = 0;
-        let otCnt = 0;
-        otSnap.forEach((d) => {
-          const data = d.data() as Omit<OvertimeRequest, 'id'>;
-          if (data.status === 'approved') {
-            otHrs += Number(data.hours) || 0;
-            otCnt += 1;
-          }
-        });
-        setApprovedOtHours(Math.round(otHrs * 100) / 100);
-        setApprovedOtCount(otCnt);
-
-        let advAmt = 0;
-        let advCnt = 0;
-        advSnap.forEach((d) => {
-          const data = d.data() as Omit<AdvanceRequest, 'id'>;
-          if (data.status === 'approved') {
-            advAmt += Number(data.amount) || 0;
-            advCnt += 1;
-          }
-        });
-        setApprovedAdvanceTotal(Math.round(advAmt * 100) / 100);
-        setApprovedAdvanceCount(advCnt);
-      } catch (err) {
-        console.error('Error loading cycle work summary:', err);
-      } finally {
-        if (!isCancelled) {
-          setLoadingWorkCycle(false);
-        }
+    const handleModalClosed = (e: Event) => {
+      const detail = (e as CustomEvent<{ type?: UnifiedRequestCategory }>).detail;
+      if (detail?.type === 'leave') {
+        loadMyLeaves();
+        loadMySchedule();
+      } else if (detail?.type === 'ot') {
+        loadMyOT();
+      } else if (detail?.type === 'advance') {
+        loadMyAdvance();
+      } else {
+        loadAllRequests();
       }
-    }
-
-    loadMyCycleWork();
-    return () => {
-      isCancelled = true;
     };
-  }, [user?.uid, currentCycle.cycleKey]);
+
+    const handleLeaveUpdated = () => {
+      loadMyLeaves();
+      loadMySchedule();
+    };
+
+    window.addEventListener('me-modal-closed', handleModalClosed);
+    window.addEventListener('leave-requests-updated', handleLeaveUpdated);
+    return () => {
+      window.removeEventListener('me-modal-closed', handleModalClosed);
+      window.removeEventListener('leave-requests-updated', handleLeaveUpdated);
+    };
+  }, [user?.uid, loadMyLeaves, loadMyOT, loadMyAdvance, loadAllRequests, loadMySchedule]);
+
+  // Build unified requests list sorted newest first
+  const unifiedRequests = useMemo<UnifiedRequestItem[]>(() => {
+    const items: UnifiedRequestItem[] = [];
+
+    requestsBundle.leave.items.forEach((req: LeaveRequest) => {
+      const typeCfg = getLeaveTypeConfig(req.leaveType);
+      items.push({
+        id: req.id,
+        category: 'leave',
+        title: typeCfg.label,
+        dateLabel: formatThaiDateRange(req.startDate, req.endDate),
+        quantityLabel: `${req.dayCount || 0} วัน`,
+        status: req.status,
+        reason: req.reason || '',
+        rejectReason: req.adminComment || null,
+        sortTimestamp: req.createdAt || (req.startDate ? Date.parse(req.startDate) : 0) || 0,
+        rawLeave: req,
+      });
+    });
+
+    requestsBundle.ot.items.forEach((req: OvertimeRequest) => {
+      const otTypeInfo = getOTTypeInfo(req.otType);
+      const timeRange =
+        req.startTime && req.endTime ? `${req.startTime} - ${req.endTime} น.` : undefined;
+      const subtitleParts = [
+        timeRange,
+        req.otType ? otTypeInfo.shortLabel : undefined,
+      ].filter(Boolean);
+
+      items.push({
+        id: req.id,
+        category: 'ot',
+        title: 'ขอ OT',
+        subtitle: subtitleParts.join(' · ') || undefined,
+        dateLabel: req.date ? formatThaiDate(req.date) : '-',
+        quantityLabel: `${Number(req.hours || 0).toLocaleString()} ชม.`,
+        status: req.status,
+        reason: req.reason || '',
+        rejectReason: req.adminComment || null,
+        sortTimestamp: req.createdAt || (req.date ? Date.parse(req.date) : 0) || 0,
+        rawOt: req,
+      });
+    });
+
+    requestsBundle.advance.items.forEach((req: AdvanceRequest) => {
+      items.push({
+        id: req.id,
+        category: 'advance',
+        title: 'เบิกล่วงหน้า',
+        subtitle: req.bankName || undefined,
+        dateLabel: req.requestDate ? formatThaiDate(req.requestDate) : '-',
+        quantityLabel: `${Number(req.amount || 0).toLocaleString()} บาท`,
+        status: req.status,
+        reason: req.reason || '',
+        rejectReason: req.adminComment || null,
+        sortTimestamp:
+          req.createdAt || (req.requestDate ? Date.parse(req.requestDate) : 0) || 0,
+        rawAdvance: req,
+      });
+    });
+
+    items.sort((a, b) => b.sortTimestamp - a.sortTimestamp);
+    return items;
+  }, [requestsBundle.leave.items, requestsBundle.ot.items, requestsBundle.advance.items]);
+
+  const myPendingRequestsCount = useMemo(
+    () => unifiedRequests.filter((r) => r.status === 'pending').length,
+    [unifiedRequests]
+  );
 
   // Sign out of Google session helper (สำหรับกรณีเข้าด้วย PIN แล้วกดล็อกอิน Google ในหน้า /me หรือต้องการออกจากระบบ)
   const handleGoogleSignOut = useCallback(async () => {
@@ -275,7 +506,10 @@ export function MyProfilePage() {
     setFullPrivateData(null);
     setGoogleEmail(null);
     setGoogleAuthError(null);
-    if (user?.authMethod === 'google' || localStorage.getItem('thaiplus_login_mode')?.startsWith('google_')) {
+    if (
+      user?.authMethod === 'google' ||
+      localStorage.getItem('thaiplus_login_mode')?.startsWith('google_')
+    ) {
       await logout();
     } else {
       await signOutEmployeeGoogleSession();
@@ -347,7 +581,10 @@ export function MyProfilePage() {
         if (!isCancelled) {
           setFullPrivateData(null);
           const code = err?.code || '';
-          if (code === 'permission-denied' || String(err?.message || '').includes('permission')) {
+          if (
+            code === 'permission-denied' ||
+            String(err?.message || '').includes('permission')
+          ) {
             setGoogleAuthError('บัญชี Google นี้ไม่ได้ผูกกับพนักงานคนนี้');
           } else {
             setGoogleAuthError('ไม่สามารถดึงข้อมูลเต็มได้ กรุณาลองใหม่อีกครั้ง');
@@ -392,26 +629,22 @@ export function MyProfilePage() {
     executeGoogleSignIn();
   };
 
-  const shiftStats = useMemo(() => {
-    const templateMap = new Map<string, ShiftTemplate>();
-    shiftTemplates.forEach((t) => templateMap.set(t.id, t));
+  const openModalForCategory = useCallback(
+    (category: UnifiedRequestCategory, tab: 'new' | 'my') => {
+      if (category === 'leave') {
+        window.dispatchEvent(new CustomEvent('open-leave-modal', { detail: { tab } }));
+      } else if (category === 'ot') {
+        window.dispatchEvent(new CustomEvent('open-ot-modal', { detail: { tab } }));
+      } else {
+        window.dispatchEvent(new CustomEvent('open-advance-modal', { detail: { tab } }));
+      }
+    },
+    []
+  );
 
-    let workDays = 0;
-    let offDays = 0;
-    let leaveDays = 0;
-    let holidayDays = 0;
-
-    cycleDays.forEach((d) => {
-      const code = myShiftsMap[d.dateStr] || '';
-      if (!code) return;
-      if (code === 'off') offDays++;
-      else if (code === 'leave') leaveDays++;
-      else if (code === 'holiday') holidayDays++;
-      else workDays++;
-    });
-
-    return { workDays, offDays, leaveDays, holidayDays, templateMap };
-  }, [cycleDays, myShiftsMap, shiftTemplates]);
+  const openShiftModal = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('open-shift-modal'));
+  }, []);
 
   if (!user) return null;
 
@@ -477,7 +710,7 @@ export function MyProfilePage() {
       <button
         type="button"
         onClick={() => toggleSecretField(fieldKey)}
-        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold transition cursor-pointer"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[10px] font-bold transition cursor-pointer shrink-0"
         title={isShown ? 'ซ่อนข้อมูล' : 'เปิดดูข้อมูลเต็ม (ซ่อนอัตโนมัติใน 30 วินาที)'}
       >
         {isShown ? (
@@ -501,9 +734,9 @@ export function MyProfilePage() {
         <button
           type="button"
           disabled
-          className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[11px] font-bold flex items-center gap-1.5 opacity-80 cursor-not-allowed"
+          className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[11px] font-bold flex items-center gap-1.5 opacity-80 cursor-not-allowed whitespace-nowrap"
         >
-          <Clock className="w-3.5 h-3.5" />
+          <Clock className="w-3.5 h-3.5 shrink-0" />
           <span>มีคำขอรออนุมัติอยู่</span>
         </button>
       );
@@ -514,31 +747,110 @@ export function MyProfilePage() {
         type="button"
         onClick={() => handleOpenForm(sectionKey)}
         className={clsx(
-          'px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-2xs',
+          'px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-2xs whitespace-nowrap',
           hasSubmittedFirstTime
             ? 'bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800'
             : 'bg-indigo-600 hover:bg-indigo-700 text-white'
         )}
       >
-        <Edit3 className="w-3.5 h-3.5" />
+        <Edit3 className="w-3.5 h-3.5 shrink-0" />
         <span>{hasSubmittedFirstTime ? 'ขอแก้ไข' : 'กรอกข้อมูล'}</span>
       </button>
     );
   };
 
+  const isRefreshingAny =
+    loadingProfile ||
+    loadingSchedule ||
+    requestsBundle.leave.loading ||
+    requestsBundle.ot.loading ||
+    requestsBundle.advance.loading;
+
   return (
-    <div className="space-y-5">
-      {/* Top Status Banner (รออนุมัติ / อนุมัติแล้ว / บันทึกแล้ว / ไม่อนุมัติ) */}
+    <div className="space-y-4 sm:space-y-5">
+      {/* 1. Header Card: รูปโปรไฟล์ ชื่อ ชื่อเล่น ตำแหน่ง อายุงาน สถานะโปร ของเดิม */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+            <AnimalAvatar
+              avatarEmoji={user.avatarEmoji}
+              identifier={user.username || user.uid}
+              name={user.name}
+              size="lg"
+            />
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-base sm:text-xl font-black text-slate-900 dark:text-white tracking-tight break-words">
+                  {displayFullName}
+                </h1>
+                {displayNickname && displayNickname !== '-' && (
+                  <span className="px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
+                    ({displayNickname})
+                  </span>
+                )}
+                <span
+                  className={clsx(
+                    'px-2.5 py-0.5 rounded-full text-[11px] font-bold border',
+                    probationBadge.badgeClass
+                  )}
+                >
+                  {probationBadge.label}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-x-2.5 gap-y-1 flex-wrap text-xs text-slate-600 dark:text-slate-400">
+                <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1">
+                  <Briefcase className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                  ตำแหน่ง: {hrProfile.position || 'ยังไม่ระบุ'}
+                </span>
+                <span className="hidden sm:inline">•</span>
+                <span className="font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5 shrink-0" />
+                  อายุงาน: {tenureText}
+                </span>
+                <span className="hidden sm:inline">•</span>
+                <span className="font-mono text-slate-400">@{user.username || 'member'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setReloadCount((c) => c + 1)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <RefreshCw className={clsx('w-3.5 h-3.5', isRefreshingAny && 'animate-spin')} />
+              <span>รีเฟรช</span>
+            </button>
+
+            {renderActionButton('personal')}
+          </div>
+        </div>
+
+        {profileError && (
+          <div className="mt-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+            <span>{profileError}</span>
+            <button
+              type="button"
+              onClick={() => setReloadCount((c) => c + 1)}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px] cursor-pointer"
+            >
+              ลองใหม่
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ข้อความแจ้งเตือนและป้ายรอ HR อนุมัติข้อมูลส่วนตัว (เห็นได้ทุกแท็บ) */}
       {profileStatus?.lastStatus === 'pending' && (
-        <div className="p-4 rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 flex items-start sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="p-4 rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
           <div className="flex items-start sm:items-center gap-3">
             <span className="p-2 rounded-xl bg-amber-500 text-white shrink-0">
               <Clock className="w-5 h-5" />
             </span>
             <div>
-              <div className="text-xs sm:text-sm font-extrabold">
-                สถานะคำขอ: รออนุมัติ
-              </div>
+              <div className="text-xs sm:text-sm font-extrabold">สถานะคำขอ: รออนุมัติ</div>
               <p className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-0.5">
                 คุณได้ส่งคำขอแก้ไขข้อมูลแล้ว ขณะนี้อยู่ระหว่างรอแอดมิน HR ตรวจสอบและอนุมัติ
               </p>
@@ -552,49 +864,8 @@ export function MyProfilePage() {
         </div>
       )}
 
-      {profileStatus?.lastStatus === 'approved' && (
-        <div className="p-4 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start sm:items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-start sm:items-center gap-3">
-            <span className="p-2 rounded-xl bg-emerald-600 text-white shrink-0">
-              <CheckCircle2 className="w-5 h-5" />
-            </span>
-            <div>
-              <div className="text-xs sm:text-sm font-extrabold">
-                สถานะคำขอ: อนุมัติแล้ว
-              </div>
-              <p className="text-xs text-emerald-800/90 dark:text-emerald-300/90 mt-0.5">
-                คำขอแก้ไขข้อมูลล่าสุดของคุณได้รับการอนุมัติและอัปเดตเข้าระบบ HR เรียบร้อยแล้ว
-              </p>
-            </div>
-          </div>
-          {profileStatus.decidedAt && (
-            <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300 shrink-0">
-              อนุมัติเมื่อ {new Date(profileStatus.decidedAt).toLocaleString('th-TH')}
-            </span>
-          )}
-        </div>
-      )}
-
-      {profileStatus?.lastStatus === 'applied' && (
-        <div className="p-4 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 flex items-start sm:items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-start sm:items-center gap-3">
-            <span className="p-2 rounded-xl bg-emerald-600 text-white shrink-0">
-              <CheckCircle2 className="w-5 h-5" />
-            </span>
-            <div>
-              <div className="text-xs sm:text-sm font-extrabold">
-                สถานะข้อมูล: บันทึกแล้ว
-              </div>
-              <p className="text-xs text-emerald-800/90 dark:text-emerald-300/90 mt-0.5">
-                บันทึกข้อมูลพนักงานเรียบร้อยแล้ว หากต้องการเปลี่ยนแปลงข้อมูลในอนาคตสามารถกดปุ่ม "ขอแก้ไข" ได้
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
       {profileStatus?.lastStatus === 'rejected' && (
-        <div className="p-4 rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 flex items-start sm:items-center justify-between gap-3 shadow-2xs">
+        <div className="p-4 rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
           <div className="flex items-start sm:items-center gap-3">
             <span className="p-2 rounded-xl bg-rose-600 text-white shrink-0">
               <AlertCircle className="w-5 h-5" />
@@ -604,7 +875,7 @@ export function MyProfilePage() {
                 ไม่อนุมัติ: {profileStatus.rejectReason || 'แอดมินไม่อนุมัติคำขอแก้ไข'}
               </div>
               <p className="text-xs text-rose-800/90 dark:text-rose-300/90 mt-0.5">
-                คุณสามารถตรวจสอบข้อมูลและกด "ขอแก้ไข" เพื่อส่งคำขอใหม่ได้
+                คุณสามารถตรวจสอบข้อมูลและกด &quot;ขอแก้ไข&quot; เพื่อส่งคำขอใหม่ได้
               </p>
             </div>
           </div>
@@ -625,834 +896,251 @@ export function MyProfilePage() {
               : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200'
           )}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {submitNotice.type === 'success' ? (
               <CheckCircle2 className="w-4 h-4 shrink-0" />
             ) : (
               <AlertCircle className="w-4 h-4 shrink-0" />
             )}
-            <span>{submitNotice.message}</span>
+            <span className="break-words">{submitNotice.message}</span>
           </div>
           <button
             type="button"
             onClick={() => setSubmitNotice(null)}
-            className="text-slate-400 hover:text-slate-600"
+            className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Header Card: รูปโปรไฟล์ ชื่อ ชื่อเล่น ตำแหน่ง อายุงาน สถานะโปร */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <AnimalAvatar
-              avatarEmoji={user.avatarEmoji}
-              identifier={user.username || user.uid}
-              name={user.name}
-              size="lg"
-            />
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white tracking-tight">
-                  {displayFullName}
-                </h1>
-                {displayNickname && displayNickname !== '-' && (
-                  <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
-                    ({displayNickname})
-                  </span>
-                )}
-                <span
-                  className={clsx(
-                    'px-2.5 py-0.5 rounded-full text-[11px] font-bold border',
-                    probationBadge.badgeClass
-                  )}
-                >
-                  {probationBadge.label}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3 flex-wrap text-xs text-slate-600 dark:text-slate-400">
-                <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                  <Briefcase className="w-3.5 h-3.5 text-indigo-500" />
-                  ตำแหน่ง: {hrProfile.position || 'ยังไม่ระบุ'}
-                </span>
-                <span>•</span>
-                <span className="font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5" />
-                  อายุงาน: {tenureText}
-                </span>
-                <span>•</span>
-                <span className="font-mono text-slate-400">
-                  @{user.username || 'member'}
-                </span>
-              </div>
+      {/* 2. ปุ่มใหญ่ 4 ปุ่ม: ขอลา, ขอ OT, เบิกล่วงหน้า, ตารางกะ (คอม 4 ช่อง / มือถือ 2x2) */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+        <button
+          type="button"
+          onClick={() => openModalForCategory('leave', 'new')}
+          className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-teal-400 dark:hover:border-teal-600 hover:bg-teal-50/40 dark:hover:bg-teal-950/30 shadow-2xs flex items-center gap-3 text-left transition active:scale-[0.98] cursor-pointer group min-w-0"
+        >
+          <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <CalendarOff className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-teal-700 dark:group-hover:text-teal-300 truncate">
+              ขอลา
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              ลาป่วย กิจ พักร้อน
             </div>
           </div>
+        </button>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setReloadCount((c) => c + 1)}
-              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <RefreshCw className={clsx('w-3.5 h-3.5', loadingProfile && 'animate-spin')} />
-              <span>รีเฟรช</span>
-            </button>
-
-            {renderActionButton('personal')}
+        <button
+          type="button"
+          onClick={() => openModalForCategory('ot', 'new')}
+          className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-600 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/30 shadow-2xs flex items-center gap-3 text-left transition active:scale-[0.98] cursor-pointer group min-w-0"
+        >
+          <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <Clock className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-indigo-700 dark:group-hover:text-indigo-300 truncate">
+              ขอ OT
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              บันทึกทำล่วงเวลา
+            </div>
           </div>
-        </div>
+        </button>
 
-        {profileError && (
-          <div className="mt-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between">
-            <span>{profileError}</span>
-            <button
-              type="button"
-              onClick={() => setReloadCount((c) => c + 1)}
-              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
-            >
-              ลองใหม่
-            </button>
+        <button
+          type="button"
+          onClick={() => openModalForCategory('advance', 'new')}
+          className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/30 shadow-2xs flex items-center gap-3 text-left transition active:scale-[0.98] cursor-pointer group min-w-0"
+        >
+          <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <Banknote className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 truncate">
+              เบิกล่วงหน้า
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              ตัดรอบทุกวันที่ 25
+            </div>
           </div>
-        )}
+        </button>
+
+        <button
+          type="button"
+          onClick={openShiftModal}
+          className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 hover:bg-sky-50/40 dark:hover:bg-sky-950/30 shadow-2xs flex items-center gap-3 text-left transition active:scale-[0.98] cursor-pointer group min-w-0"
+        >
+          <span className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-sky-50 dark:bg-sky-950/80 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <CalendarCheck className="w-5 h-5" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-sky-700 dark:group-hover:text-sky-300 truncate">
+              ตารางกะ
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              เช็คกะและวันหยุด
+            </div>
+          </div>
+        </button>
       </div>
 
-      {/* Section 1 & 2 Grid: ข้อมูลจาก HR (ดูอย่างเดียว) + งานของฉันรอบนี้ */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* ข้อมูลจาก HR (ดูอย่างเดียว) */}
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                <Briefcase className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ข้อมูลจาก HR (ดูอย่างเดียว)
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  ข้อมูลการจ้างงานที่ตั้งค่าโดยฝ่ายบุคคล
-                </p>
-              </div>
-            </div>
-            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-500">
-              อ่านอย่างเดียว
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">ตำแหน่งงาน</div>
-              <div className="font-bold text-slate-900 dark:text-white mt-1">
-                {hrProfile.position || '-'}
-              </div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">อายุงานปัจจุบัน</div>
-              <div className="font-bold text-indigo-600 dark:text-indigo-400 mt-1">
-                {tenureText}
-              </div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">วันเริ่มงาน</div>
-              <div className="font-mono font-bold text-slate-900 dark:text-white mt-1">
-                {hrProfile.startDate || '-'}
-              </div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">วันผ่านโปร</div>
-              <div className="font-mono font-bold text-slate-900 dark:text-white mt-1">
-                {hrProfile.probationEndDate || '-'}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* งานของฉันรอบนี้ */}
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400">
-                <CalendarCheck className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  งานของฉันรอบนี้ ({currentCycle.cycleLabel.replace('รอบตัดยอด ', '')})
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  ช่วงเวลา {currentCycle.periodLabel} (ดึงเฉพาะข้อมูลของคุณในรอบปัจจุบัน)
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {loadingWorkCycle ? (
-            <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />
-              <span>กำลังโหลดข้อมูลกะงาน OT และยอดเบิกล่วงหน้ารอบนี้...</span>
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Shift summary */}
-                <div className="p-3 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50">
-                  <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
-                    <CalendarCheck className="w-3.5 h-3.5" />
-                    กะของฉันในรอบปัจจุบัน
-                  </div>
-                  <div className="text-base font-black text-slate-900 dark:text-white mt-1 tabular-nums">
-                    ทำงาน {shiftStats.workDays} วัน
-                  </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    หยุด {shiftStats.offDays} • ลา {shiftStats.leaveDays} • นักขัตฯ{' '}
-                    {shiftStats.holidayDays} วัน
-                  </div>
-                </div>
-
-                {/* Approved OT hours */}
-                <div className="p-3 rounded-xl bg-amber-50/50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-900/50">
-                  <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" />
-                    ชั่วโมง OT ที่อนุมัติแล้ว
-                  </div>
-                  <div className="text-base font-black text-amber-700 dark:text-amber-300 mt-1 tabular-nums">
-                    {approvedOtHours.toLocaleString()} ชม.
-                  </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    อนุมัติแล้ว {approvedOtCount} รายการในรอบนี้
-                  </div>
-                </div>
-
-                {/* Approved Advance */}
-                <div className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50">
-                  <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                    <Banknote className="w-3.5 h-3.5" />
-                    ยอดเบิกล่วงหน้าที่อนุมัติ
-                  </div>
-                  <div className="text-base font-black text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">
-                    {approvedAdvanceTotal.toLocaleString()} บาท
-                  </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    อนุมัติแล้ว {approvedAdvanceCount} รายการในรอบนี้
-                  </div>
-                </div>
-              </div>
-
-              {/* Compact horizontal shift strip for current cycle */}
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-2">
-                  ตารางกะรายวันของฉันในรอบนี้ (วันที่ 26 – 25)
-                </div>
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {cycleDays.map((d) => {
-                    const val = myShiftsMap[d.dateStr] || '';
-                    const special = SPECIAL_DAYS_CONFIG[val];
-                    const tmpl = shiftStats.templateMap.get(val);
-                    const label = special
-                      ? special.shortCode
-                      : tmpl
-                      ? tmpl.shortCode
-                      : val || '-';
-                    const color = special
-                      ? special.color
-                      : tmpl
-                      ? tmpl.color
-                      : '#94a3b8';
-
-                    return (
-                      <div
-                        key={d.dateStr}
-                        className="min-w-[44px] p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-center shrink-0"
-                        title={`${d.dateStr}: ${
-                          special
-                            ? special.label
-                            : tmpl
-                            ? `${tmpl.name} (${tmpl.startTime}-${tmpl.endTime})`
-                            : 'ยังไม่จัดกะ'
-                        }`}
-                      >
-                        <div className="text-[9px] text-slate-400">
-                          {d.dayNumber} {d.thaiDayShort}
-                        </div>
-                        <div
-                          className="text-[10px] font-extrabold mt-0.5 truncate"
-                          style={{ color: val ? color : undefined }}
-                        >
-                          {label}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
+      {/* 3. แท็บ 4 แท็บ: ภาพรวม, คำขอ, สลิป, ส่วนตัว (จำไว้ใน URL ?tab=...) */}
+      <div
+        role="tablist"
+        aria-label="หมวดหมู่ข้อมูลของฉัน"
+        className="grid grid-cols-4 gap-1 p-1 bg-slate-100/90 dark:bg-slate-800/80 rounded-2xl border border-slate-200/70 dark:border-slate-700/60"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+          onClick={() => handleSelectTab('overview')}
+          className={clsx(
+            'py-2 sm:py-2.5 px-1.5 sm:px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer min-w-0',
+            activeTab === 'overview'
+              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
           )}
-        </div>
+        >
+          <LayoutGrid className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+          <span className="truncate">ภาพรวม</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'requests'}
+          onClick={() => handleSelectTab('requests')}
+          className={clsx(
+            'py-2 sm:py-2.5 px-1.5 sm:px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition cursor-pointer min-w-0',
+            activeTab === 'requests'
+              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          )}
+        >
+          <FileText className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+          <span className="truncate">คำขอ</span>
+          {myPendingRequestsCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-amber-500 text-white tabular-nums shrink-0">
+              {myPendingRequestsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'payslips'}
+          onClick={() => handleSelectTab('payslips')}
+          className={clsx(
+            'py-2 sm:py-2.5 px-1.5 sm:px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer min-w-0',
+            activeTab === 'payslips'
+              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          )}
+        >
+          <Receipt className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+          <span className="truncate">สลิป</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'personal'}
+          onClick={() => handleSelectTab('personal')}
+          className={clsx(
+            'py-2 sm:py-2.5 px-1.5 sm:px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition cursor-pointer min-w-0',
+            activeTab === 'personal'
+              ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+          )}
+        >
+          <User className="w-3.5 h-3.5 shrink-0 hidden sm:block" />
+          <span className="truncate">ส่วนตัว</span>
+          {isPendingApproval && (
+            <span
+              className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+              title="มีคำขอแก้ไขข้อมูลส่วนตัวรออนุมัติ"
+            />
+          )}
+        </button>
       </div>
 
-      {/* Security & Google Verification Banner */}
-      <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/60 space-y-3 text-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5 sm:mt-0" />
-            <div>
-              <div className="font-bold text-slate-900 dark:text-white">
-                {isVerifiedOwner
-                  ? `ยืนยันตัวตนด้วย Google แล้ว (${googleEmail})`
-                  : 'ระบบปกป้องข้อมูลส่วนบุคคลของพนักงาน'}
-              </div>
-              <p className="text-slate-600 dark:text-slate-300 text-[11px] mt-0.5">
-                {isVerifiedOwner
-                  ? 'กดไอคอนรูปตาในแต่ละช่องเพื่อดูข้อมูลลับ (ซ่อนอัตโนมัติใน 30 วินาที)'
-                  : 'ข้อมูลลับจะถูกปิดบางส่วน หากต้องการดูข้อมูลเต็มของคุณ กรุณาเข้าสู่ระบบด้วยบัญชี Google ที่ผูกไว้กับฝ่ายบุคคล'}
-              </p>
-            </div>
-          </div>
+      {/* 4. เนื้อหาแต่ละแท็บ */}
+      {activeTab === 'overview' && (
+        <OverviewTab
+          employeeId={user.uid}
+          hrProfile={hrProfile}
+          tenureText={tenureText}
+          currentCycle={currentCycle}
+          cycleDays={cycleDays}
+          myShiftsMap={myShiftsMap}
+          nextCycleShiftsMap={nextCycleShiftsMap}
+          nextCycleDays={nextCycleDays}
+          shiftTemplates={shiftTemplates}
+          loadingSchedule={loadingSchedule}
+          scheduleError={scheduleError}
+          requestsBundle={requestsBundle}
+          unifiedRequests={unifiedRequests}
+          onRetryAll={() => {
+            loadMySchedule();
+            loadAllRequests();
+          }}
+          onGoToRequestsTab={() => handleSelectTab('requests')}
+          onOpenRequestModal={(cat) => openModalForCategory(cat, 'my')}
+          onOpenShiftModal={openShiftModal}
+        />
+      )}
 
-          <div className="flex items-center gap-2 shrink-0">
-            {!googleEmail ? (
-              <button
-                type="button"
-                disabled={googleSigningIn}
-                onClick={handleClickGoogleSignIn}
-                className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center gap-2 shadow-2xs transition cursor-pointer disabled:opacity-50"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>
-                  {googleSigningIn
-                    ? 'กำลังเข้าสู่ระบบ...'
-                    : 'เข้าสู่ระบบด้วย Google เพื่อดูข้อมูลเต็ม'}
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleGoogleSignOut()}
-                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>ออกจากระบบ ({googleEmail})</span>
-              </button>
-            )}
-          </div>
+      {activeTab === 'requests' && (
+        <RequestsTab
+          requestsBundle={requestsBundle}
+          unifiedRequests={unifiedRequests}
+          onRefresh={loadAllRequests}
+          onRetrySource={handleRetrySource}
+          onOpenRequestModal={(cat) => openModalForCategory(cat, 'my')}
+        />
+      )}
+
+      {activeTab === 'payslips' && (
+        <div className="space-y-4">
+          <GoogleVerifyBanner
+            isVerifiedOwner={isVerifiedOwner}
+            googleEmail={googleEmail}
+            googleSigningIn={googleSigningIn}
+            loadingFullPrivate={loadingFullPrivate}
+            googleAuthError={googleAuthError}
+            onSignIn={handleClickGoogleSignIn}
+            onSignOut={handleGoogleSignOut}
+          />
+          <MyPayslipsSection isVerifiedOwner={isVerifiedOwner} hrProfile={hrProfile} />
         </div>
+      )}
 
-        {loadingFullPrivate && (
-          <div className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 flex items-center gap-2 font-semibold">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-            <span>กำลังตรวจสอบสิทธิ์บัญชี Google และโหลดข้อมูลส่วนบุคคล...</span>
-          </div>
-        )}
-
-        {googleAuthError && (
-          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2 font-bold">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-              <span>{googleAuthError}</span>
-            </div>
-            {googleEmail && (
-              <button
-                type="button"
-                onClick={() => handleGoogleSignOut()}
-                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
-              >
-                ออกจากระบบ
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* สลิปของฉัน (ดูและโหลดสลิปเงินเดือนที่ยืนยันแล้วของตัวเอง) */}
-      <MyPayslipsSection isVerifiedOwner={isVerifiedOwner} hrProfile={hrProfile} />
-
-      {/* Category Cards (ก - ซ) */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* ก. ข้อมูลส่วนตัว */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400">
-                <User className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ก. ข้อมูลส่วนตัว
-                </h3>
-                <p className="text-[11px] text-slate-400">ชื่อ-นามสกุล ไทย/อังกฤษ วันเกิด สถานภาพ</p>
-              </div>
-            </div>
-            {renderActionButton('personal')}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <span className="text-slate-400 block text-[11px]">คำนำหน้า</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {(isVerifiedOwner ? fullPrivateData?.title : masked.title) || masked.title || '-'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">ชื่อเล่น</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {masked.nickname || hrProfile.nickname || '-'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">ชื่อ-นามสกุล (ไทย)</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {isVerifiedOwner && (fullPrivateData?.firstNameTh || fullPrivateData?.lastNameTh)
-                  ? `${fullPrivateData?.firstNameTh || ''} ${fullPrivateData?.lastNameTh || ''}`.trim()
-                  : masked.firstNameTh || masked.lastNameTh
-                  ? `${masked.firstNameTh} ${masked.lastNameTh}`.trim()
-                  : '-'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">ชื่อ-นามสกุล (อังกฤษ)</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {isVerifiedOwner && (fullPrivateData?.firstNameEn || fullPrivateData?.lastNameEn)
-                  ? `${fullPrivateData?.firstNameEn || ''} ${fullPrivateData?.lastNameEn || ''}`.trim()
-                  : masked.firstNameEn || masked.lastNameEn
-                  ? `${masked.firstNameEn} ${masked.lastNameEn}`.trim()
-                  : '-'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">วันเกิด</span>
-              <div className="mt-0.5">
-                {isVerifiedOwner ? (
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.birthDate || '-'}
-                  </span>
-                ) : (
-                  renderFillStatusBadge(masked.birthDateStatus)
-                )}
-              </div>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">สถานภาพสมรส</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {(isVerifiedOwner ? fullPrivateData?.maritalStatus : masked.maritalStatus) ||
-                  masked.maritalStatus ||
-                  '-'}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* ข. บัตรประชาชน */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/70 text-amber-600 dark:text-amber-400">
-                <CreditCard className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ข. บัตรประชาชน
-                </h3>
-                <p className="text-[11px] text-slate-400">เลขบัตร 13 หลัก วันหมดอายุ และที่อยู่ตามบัตร</p>
-              </div>
-            </div>
-            {renderActionButton('idcard')}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div className="col-span-2">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 block text-[11px]">เลขบัตรประชาชน 13 หลัก</span>
-                {renderEyeToggleButton('ssoNumber')}
-              </div>
-              <span className="font-mono font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
-                {isVerifiedOwner && revealedSecrets.ssoNumber
-                  ? fullPrivateData?.ssoNumber || '-'
-                  : isVerifiedOwner && fullPrivateData?.ssoNumber
-                  ? maskSensitiveNumber(fullPrivateData.ssoNumber)
-                  : masked.ssoNumberMasked || '-'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">วันหมดอายุบัตร</span>
-              <div className="mt-0.5">
-                {isVerifiedOwner ? (
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.idCardExpiry || '-'}
-                  </span>
-                ) : (
-                  renderFillStatusBadge(masked.idCardExpiryStatus)
-                )}
-              </div>
-            </div>
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 block text-[11px]">ที่อยู่ตามบัตรประชาชน</span>
-                {renderEyeToggleButton('address')}
-              </div>
-              <div className="mt-0.5">
-                {isVerifiedOwner && revealedSecrets.address ? (
-                  <span className="font-bold text-slate-800 dark:text-slate-100 break-words">
-                    {fullPrivateData?.address || '-'}
-                  </span>
-                ) : (
-                  renderFillStatusBadge(
-                    isVerifiedOwner
-                      ? fullPrivateData?.address
-                        ? 'กรอกแล้ว'
-                        : 'ยังไม่กรอก'
-                      : masked.addressStatus
-                  )
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ค. ติดต่อ */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400">
-                <Phone className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ค. ข้อมูลการติดต่อ
-                </h3>
-                <p className="text-[11px] text-slate-400">ที่อยู่ปัจจุบัน เบอร์มือถือ อีเมล LINE ID</p>
-              </div>
-            </div>
-            {renderActionButton('contact')}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 block text-[11px]">เบอร์มือถือ</span>
-                {renderEyeToggleButton('phone')}
-              </div>
-              <span className="font-mono font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
-                {isVerifiedOwner && revealedSecrets.phone
-                  ? fullPrivateData?.phone || '-'
-                  : isVerifiedOwner && fullPrivateData?.phone
-                  ? maskPhoneLast4(fullPrivateData.phone)
-                  : masked.phoneMasked || '-'}
-              </span>
-            </div>
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 block text-[11px]">ที่อยู่ปัจจุบัน</span>
-                {renderEyeToggleButton('currentAddress')}
-              </div>
-              <div className="mt-0.5">
-                {isVerifiedOwner && revealedSecrets.currentAddress ? (
-                  <span className="font-bold text-slate-800 dark:text-slate-100 break-words">
-                    {fullPrivateData?.currentAddress || '-'}
-                  </span>
-                ) : (
-                  renderFillStatusBadge(
-                    isVerifiedOwner
-                      ? fullPrivateData?.currentAddress
-                        ? 'กรอกแล้ว'
-                        : 'ยังไม่กรอก'
-                      : masked.currentAddressStatus
-                  )
-                )}
-              </div>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">อีเมลส่วนตัว</span>
-              <div className="mt-0.5">
-                {isVerifiedOwner ? (
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100 break-all">
-                    {fullPrivateData?.email || '-'}
-                  </span>
-                ) : (
-                  renderFillStatusBadge(masked.emailStatus)
-                )}
-              </div>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">LINE ID</span>
-              <div className="mt-0.5">
-                {isVerifiedOwner ? (
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.lineId || '-'}
-                  </span>
-                ) : (
-                  renderFillStatusBadge(masked.lineIdStatus)
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* ง. ผู้ติดต่อฉุกเฉิน */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400">
-                <HeartHandshake className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ง. ผู้ติดต่อฉุกเฉิน
-                </h3>
-                <p className="text-[11px] text-slate-400">ชื่อผู้ติดต่อ ความสัมพันธ์ และเบอร์โทรศัพท์</p>
-              </div>
-            </div>
-            {renderActionButton('emergency')}
-          </div>
-
-          <div className="text-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">ข้อมูลผู้ติดต่อฉุกเฉิน</span>
-              <div className="flex items-center gap-1.5">
-                {renderFillStatusBadge(
-                  isVerifiedOwner
-                    ? fullPrivateData?.emergencyName || fullPrivateData?.emergencyPhone
-                      ? 'กรอกแล้ว'
-                      : 'ยังไม่กรอก'
-                    : masked.emergencyStatus
-                )}
-                {renderEyeToggleButton('emergency')}
-              </div>
-            </div>
-            {isVerifiedOwner && revealedSecrets.emergency ? (
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-3 gap-2">
-                <div>
-                  <span className="text-[10px] text-slate-400 block">ชื่อผู้ติดต่อ</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.emergencyName || '-'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">ความสัมพันธ์</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.emergencyRelation || '-'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">เบอร์โทรศัพท์</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.emergencyPhone || '-'}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-400">
-                ข้อมูลชื่อ ความสัมพันธ์ และเบอร์ติดต่อฉุกเฉินถูกซ่อนไว้เพื่อความปลอดภัย
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* จ. บัญชีรับเงินเดือน */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400">
-                <Building2 className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  จ. บัญชีรับเงินเดือน
-                </h3>
-                <p className="text-[11px] text-slate-400">ธนาคาร ชื่อบัญชี และเลขที่บัญชีรับเงินเดือน</p>
-              </div>
-            </div>
-            {renderActionButton('bank')}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <span className="text-slate-400 block text-[11px]">ธนาคาร</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {(isVerifiedOwner ? fullPrivateData?.bankName : masked.bankName) ||
-                  masked.bankName ||
-                  '-'}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-[11px]">ชื่อบัญชี</span>
-              <span className="font-bold text-slate-800 dark:text-slate-100">
-                {(isVerifiedOwner ? fullPrivateData?.accountName : masked.accountName) ||
-                  masked.accountName ||
-                  '-'}
-              </span>
-            </div>
-            <div className="col-span-2">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400 block text-[11px]">เลขที่บัญชี</span>
-                {renderEyeToggleButton('accountNumber')}
-              </div>
-              <span className="font-mono font-bold text-slate-800 dark:text-slate-100 mt-0.5 block">
-                {isVerifiedOwner && revealedSecrets.accountNumber
-                  ? fullPrivateData?.accountNumber || '-'
-                  : isVerifiedOwner && fullPrivateData?.accountNumber
-                  ? maskSensitiveNumber(fullPrivateData.accountNumber)
-                  : masked.accountNumberMasked || '-'}
-              </span>
-            </div>
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] font-semibold text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>การเปลี่ยนบัญชีรับเงินต้องรอ HR อนุมัติทุกครั้ง</span>
-          </div>
-        </div>
-
-        {/* ฉ. ประกันสังคม (ไม่บังคับ) */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/70 text-purple-600 dark:text-purple-400">
-                <ShieldCheck className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ฉ. ประกันสังคม <span className="text-[11px] font-normal text-slate-400">(ไม่บังคับ)</span>
-                </h3>
-                <p className="text-[11px] text-slate-400">สถานพยาบาลที่ต้องการ และประวัติประกันสังคม</p>
-              </div>
-            </div>
-            {renderActionButton('sso')}
-          </div>
-
-          <div className="text-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">ข้อมูลสถานพยาบาลและประวัติ สปส.</span>
-              {renderFillStatusBadge(masked.ssoSectionStatus)}
-            </div>
-            {isVerifiedOwner && (
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-2 gap-2">
-                <div>
-                  <span className="text-[10px] text-slate-400 block">รพ. ประกันสังคม</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.ssoHospital || '-'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">เคยมี สปส. มาก่อน</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.hadSsoBefore || '-'}
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* ช. ลดหย่อนภาษี (ไม่บังคับ) */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-teal-50 dark:bg-teal-950/70 text-teal-600 dark:text-teal-400">
-                <FileCheck2 className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ช. ลดหย่อนภาษี <span className="text-[11px] font-normal text-slate-400">(ไม่บังคับ)</span>
-                </h3>
-                <p className="text-[11px] text-teal-600 dark:text-teal-400 font-semibold">
-                  ใช้คำนวณภาษีหัก ณ ที่จ่ายในอนาคต
-                </p>
-              </div>
-            </div>
-            {renderActionButton('tax')}
-          </div>
-
-          <div className="text-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">ข้อมูลคู่สมรส บุตร บิดามารดา และเบี้ยประกัน</span>
-              <div className="flex items-center gap-1.5">
-                {renderFillStatusBadge(masked.taxDeductionStatus)}
-                {renderEyeToggleButton('taxDeduction')}
-              </div>
-            </div>
-            {isVerifiedOwner && revealedSecrets.taxDeduction && (
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-2 sm:grid-cols-3 gap-2">
-                <div>
-                  <span className="text-[10px] text-slate-400 block">คู่สมรส</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.spouseHasIncome || '-'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">บุตร (คน)</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.childrenCount ?? 0}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">บิดามารดา (คน)</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.parentsSupportedCount ?? 0}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">ประกันชีวิต/ปี</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {(fullPrivateData?.lifeInsurancePerYear ?? 0).toLocaleString()} บ.
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">ประกันสุขภาพ/ปี</span>
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100">
-                    {(fullPrivateData?.healthInsurancePerYear ?? 0).toLocaleString()} บ.
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* ซ. การศึกษา (ไม่บังคับ) */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3.5">
-          <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400">
-                <BookOpen className="w-4 h-4" />
-              </span>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  ซ. การศึกษา <span className="text-[11px] font-normal text-slate-400">(ไม่บังคับ)</span>
-                </h3>
-                <p className="text-[11px] text-slate-400">วุฒิการศึกษาสูงสุด และชื่อสถานศึกษา</p>
-              </div>
-            </div>
-            {renderActionButton('education')}
-          </div>
-
-          <div className="text-xs space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-500">ข้อมูลวุฒิการศึกษาและสถานศึกษา</span>
-              {renderFillStatusBadge(masked.educationStatus)}
-            </div>
-            {isVerifiedOwner && (
-              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-2 gap-2">
-                <div>
-                  <span className="text-[10px] text-slate-400 block">วุฒิการศึกษาสูงสุด</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.educationLevel || '-'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block">สถานศึกษา</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {fullPrivateData?.educationInstitute || '-'}
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      {activeTab === 'personal' && (
+        <PersonalInfoTab
+          hrProfile={hrProfile}
+          profileStatus={profileStatus}
+          masked={masked}
+          isVerifiedOwner={isVerifiedOwner}
+          googleEmail={googleEmail}
+          googleSigningIn={googleSigningIn}
+          loadingFullPrivate={loadingFullPrivate}
+          googleAuthError={googleAuthError}
+          fullPrivateData={fullPrivateData}
+          revealedSecrets={revealedSecrets}
+          onGoogleSignIn={handleClickGoogleSignIn}
+          onGoogleSignOut={handleGoogleSignOut}
+          renderFillStatusBadge={renderFillStatusBadge}
+          renderEyeToggleButton={renderEyeToggleButton}
+          renderActionButton={renderActionButton}
+        />
+      )}
 
       {/* Warning Modal if HR Admin session is active on the same device */}
       {showAdminSessionWarnModal && (

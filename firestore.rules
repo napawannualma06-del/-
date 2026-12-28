@@ -101,6 +101,14 @@ service cloud.firestore {
       return isHrAdmin() || hasRole(['hr', 'executive', 'super']);
     }
 
+    function canViewAllLeave() {
+      return isHrAdmin() || hasRole(['supervisor', 'hr', 'executive', 'super']);
+    }
+
+    function canApproveLeave() {
+      return isHrAdmin() || hasRole(['supervisor', 'hr', 'super']);
+    }
+
     function canManageShifts() {
       return isHrAdmin() || hasRole(['supervisor', 'hr', 'super']);
     }
@@ -342,7 +350,7 @@ service cloud.firestore {
     }
 
     match /leave_requests/{leaveId} {
-      allow read: if canHrRead() || isSelf(resource.data.employeeId);
+      allow read: if canViewAllLeave() || isSelf(resource.data.employeeId);
       allow create: if isStaff()
                     && isSelf(request.resource.data.employeeId)
                     && hasOnlyAllowedFields([
@@ -384,7 +392,7 @@ service cloud.firestore {
                     && (!('scheduleBackup' in request.resource.data) || request.resource.data.scheduleBackup == null)
                     && request.resource.data.createdAt is number
                     && request.resource.data.updatedAt is number;
-      allow update: if canHrWrite()
+      allow update: if canApproveLeave()
                     && hasOnlyAllowedFields([
                       'employeeId', 'employeeName', 'employeeUsername', 'employeeAvatarEmoji',
                       'leaveType', 'startDate', 'endDate', 'dates', 'dayCount',

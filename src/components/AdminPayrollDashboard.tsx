@@ -52,6 +52,7 @@ import {
   HRProfile,
   PayrollItemDefinition,
   PayrollItemType,
+  PayrollSalaryProration,
   PayrollSettingsDoc,
   PayrollSlip,
   PayrollSlipItem,
@@ -70,8 +71,10 @@ import {
 } from '../lib/hrService';
 import {
   ApprovedOTHoursByType,
+  SalaryProrationResult,
   areOTMultipliersComplete,
   calculatePayrollSlipValues,
+  calculateSalaryProration,
   calculateYTDTotals,
   checkPayItemUsedInConfirmedSlips,
   fetchEmployeeCycleApprovedAdvance,
@@ -79,6 +82,7 @@ import {
   fetchEmployeeYearConfirmedSlips,
   fetchPayrollSettings,
   fetchPayrollSlip,
+  formatStartDateThaiDayMonth,
   getDefaultPayDate,
   getDefaultPayrollSettings,
   getPayrollSlipDocId,
@@ -531,6 +535,8 @@ export function AdminPayrollDashboard() {
       let totalDeductions = 0;
       let netPay = 0;
       let canDisplayNumbers = false;
+      let proration: PayrollSalaryProration | undefined = undefined;
+      let prorationInfo: SalaryProrationResult | null = null;
 
       if (slip && slip.status === 'confirmed') {
         salary = slip.salary;
@@ -538,6 +544,7 @@ export function AdminPayrollDashboard() {
         totalEarnings = slip.totalEarnings;
         totalDeductions = slip.totalDeductions;
         netPay = slip.netPay;
+        proration = slip.proration;
         canDisplayNumbers = true;
       } else if (rowData && multipliersReady) {
         // Build default items from existing draft slip or 0
@@ -565,6 +572,8 @@ export function AdminPayrollDashboard() {
           approvedAdvanceAmount: rowData.approvedAdvance,
           withholdingTax: slip?.withholdingTax || 0,
           items: activeItems,
+          startDate: p.startDate,
+          cycleKey: selectedCycleKey,
         });
 
         salary = calc.salary;
@@ -572,9 +581,17 @@ export function AdminPayrollDashboard() {
         totalEarnings = calc.totalEarnings;
         totalDeductions = calc.totalDeductions;
         netPay = calc.netPay;
+        proration = calc.proration;
+        prorationInfo = calc.prorationInfo;
         canDisplayNumbers = true;
       } else if (priv) {
-        salary = round2(Number(priv.salary) || 0);
+        prorationInfo = calculateSalaryProration(
+          Number(priv.salary) || 0,
+          p.startDate,
+          selectedCycleKey
+        );
+        salary = prorationInfo.proratedSalary;
+        proration = prorationInfo.isProrated ? prorationInfo.proration : undefined;
       }
 
       return {
@@ -585,6 +602,8 @@ export function AdminPayrollDashboard() {
         status,
         hasSalary,
         salary,
+        proration,
+        prorationInfo,
         otTotal,
         totalEarnings,
         totalDeductions,
@@ -592,7 +611,7 @@ export function AdminPayrollDashboard() {
         canDisplayNumbers,
       };
     });
-  }, [visibleEmployees, profiles, rowDataMap, multipliersReady, settings]);
+  }, [visibleEmployees, profiles, rowDataMap, multipliersReady, settings, selectedCycleKey]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1681,6 +1700,8 @@ export function AdminPayrollDashboard() {
                       status,
                       hasSalary,
                       salary,
+                      proration,
+                      prorationInfo,
                       otTotal,
                       totalEarnings,
                       totalDeductions,
@@ -1691,6 +1712,12 @@ export function AdminPayrollDashboard() {
                     const fmtMoney = (n: number) =>
                       n.toLocaleString('th-TH', {
                         minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      });
+
+                    const fmtProrationSalary = (n: number) =>
+                      n.toLocaleString('th-TH', {
+                        minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
                         maximumFractionDigits: 2,
                       });
 
@@ -1727,6 +1754,12 @@ export function AdminPayrollDashboard() {
                                   <span>ยังไม่มีเงินเดือนในข้อมูลลับ (ห้ามยืนยัน)</span>
                                 </div>
                               )}
+                              {hasSalary && status !== 'confirmed' && prorationInfo?.startsAfterCycleEnd && (
+                                <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[10px] font-bold">
+                                  <AlertCircle className="w-3 h-3 shrink-0" />
+                                  <span>เริ่มงานหลังจบรอบ (ห้ามยืนยัน)</span>
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>
@@ -1734,9 +1767,38 @@ export function AdminPayrollDashboard() {
                         {/* เงินเดือน */}
                         <td className="px-2 py-3 text-right font-mono whitespace-nowrap">
                           {hasSalary ? (
-                            <span className="font-bold text-slate-800 dark:text-slate-200">
-                              {fmtMoney(salary)}
-                            </span>
+                            <div className="inline-flex flex-col items-end">
+                              <span
+                                className={clsx(
+                                  'font-bold',
+                                  status !== 'confirmed' && prorationInfo?.startsAfterCycleEnd
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-slate-800 dark:text-slate-200'
+                                )}
+                              >
+                                {fmtMoney(salary)}
+                              </span>
+                              {proration && proration.fullSalary > 0 && (
+                                <span className="mt-0.5 text-[10px] leading-tight font-sans font-medium text-indigo-600 dark:text-indigo-400 whitespace-normal text-right max-w-[190px]">
+                                  เริ่มงาน {formatStartDateThaiDayMonth(proration.startDate)} นับ {proration.paidDays} วัน ({fmtProrationSalary(proration.fullSalary)} ÷ 30 × {proration.paidDays})
+                                </span>
+                              )}
+                              {status !== 'confirmed' && prorationInfo?.startsAfterCycleEnd && (
+                                <span className="mt-0.5 text-[10px] leading-tight font-sans font-bold text-rose-600 dark:text-rose-400 whitespace-normal text-right max-w-[190px]">
+                                  เริ่มงาน {formatStartDateThaiDayMonth(prorationInfo.startDate)} หลังวันสุดท้ายของรอบ
+                                </span>
+                              )}
+                              {status !== 'confirmed' && prorationInfo?.isMissingStartDate && (
+                                <span className="mt-0.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300/80 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] leading-tight font-sans font-semibold whitespace-normal text-right max-w-[190px]">
+                                  ยังไม่ได้ใส่วันเริ่มงาน (ระบบคิดเต็ม)
+                                </span>
+                              )}
+                              {status !== 'confirmed' && prorationInfo?.isInvalidStartDate && (
+                                <span className="mt-0.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300/80 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] leading-tight font-sans font-semibold whitespace-normal text-right max-w-[190px]">
+                                  รูปแบบวันเริ่มงานไม่ถูกต้อง (ระบบคิดเต็ม)
+                                </span>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-rose-600 dark:text-rose-400 font-bold text-[11px]">
                               ยังไม่ระบุเงินเดือน
@@ -3482,6 +3544,8 @@ function EmployeePayrollSlipModal({
       approvedAdvanceAmount: approvedAdvance,
       withholdingTax: round2(Math.max(0, parseFloat(withholdingTaxStr || '0') || 0)),
       items: slipItems,
+      startDate: profile.startDate,
+      cycleKey,
     });
   }, [
     privateData,
@@ -3492,13 +3556,24 @@ function EmployeePayrollSlipModal({
     effectivePayItems,
     itemAmounts,
     itemPaidDates,
+    profile.startDate,
+    cycleKey,
   ]);
+
+  const startsAfterCycleEnd =
+    !isConfirmed && Boolean(liveCalc?.prorationInfo?.startsAfterCycleEnd);
+  const blockConfirmReason = liveCalc?.prorationInfo?.blockConfirmReason;
+  const isMissingStartDate =
+    !isConfirmed && Boolean(liveCalc?.prorationInfo?.isMissingStartDate);
+  const isInvalidStartDate =
+    !isConfirmed && Boolean(liveCalc?.prorationInfo?.isInvalidStartDate);
 
   // Displayed values: if confirmed, show the locked confirmed values; otherwise show liveCalc
   const displayedValues = useMemo(() => {
     if (isConfirmed && existingSlip) {
       return {
         salary: existingSlip.salary,
+        proration: existingSlip.proration,
         hourlyRate: existingSlip.hourlyRate,
         otLines: existingSlip.otLines,
         otTotal: existingSlip.otTotal,
@@ -3557,6 +3632,13 @@ function EmployeePayrollSlipModal({
     if (readOnly || loading || loadError || !liveCalc || !privateData || !multipliersReady) return;
     if (targetStatus === 'confirmed' && !hasSalary) {
       setActionError('ไม่สามารถยืนยันสลิปได้ เนื่องจากพนักงานยังไม่มีข้อมูลเงินเดือนในข้อมูลลับ HR');
+      return;
+    }
+    if (targetStatus === 'confirmed' && liveCalc.prorationInfo.startsAfterCycleEnd) {
+      setActionError(
+        liveCalc.prorationInfo.blockConfirmReason ||
+          'ไม่สามารถยืนยันสลิปรอบนี้ได้ เนื่องจากวันเริ่มงานของพนักงานอยู่หลังวันสุดท้ายของรอบเงินเดือน'
+      );
       return;
     }
 
@@ -3639,7 +3721,12 @@ function EmployeePayrollSlipModal({
       await onSavedSlip(finalSaved, usedItemIds);
     } catch (err) {
       console.error('Error saving payroll slip:', err);
-      setActionError('บันทึกสลิปเงินเดือนไม่สำเร็จ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง');
+      const errMsg = err instanceof Error ? err.message : '';
+      setActionError(
+        errMsg.startsWith('ไม่สามารถยืนยันสลิป')
+          ? errMsg
+          : 'บันทึกสลิปเงินเดือนไม่สำเร็จ กรุณาตรวจสอบสิทธิ์หรือลองใหม่อีกครั้ง'
+      );
     } finally {
       setSavingAction(null);
     }
@@ -3828,6 +3915,29 @@ function EmployeePayrollSlipModal({
           </div>
         )}
 
+        {/* Starts After Cycle End Warning */}
+        {!loading && !loadError && hasSalary && startsAfterCycleEnd && (
+          <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>
+              {blockConfirmReason ||
+                'ไม่สามารถยืนยันสลิปรอบนี้ได้ เนื่องจากวันเริ่มงานของพนักงานอยู่หลังวันสุดท้ายของรอบเงินเดือน (เงินเดือนรอบนี้ = 0 บาท)'}
+            </span>
+          </div>
+        )}
+
+        {/* Missing / Invalid Start Date Yellow Warning */}
+        {!loading && !loadError && hasSalary && (isMissingStartDate || isInvalidStartDate) && (
+          <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              {isMissingStartDate
+                ? 'คำเตือน: พนักงานคนนี้ยังไม่ได้ใส่วันเริ่มงานในข้อมูล HR ระบบจึงคิดเงินเดือนเต็มเดือน หากเริ่มงานกลางรอบกรุณาระบุวันเริ่มงานในหน้า HR ก่อน'
+                : 'คำเตือน: รูปแบบวันเริ่มงานในข้อมูล HR ไม่ถูกต้อง ระบบจึงคิดเงินเดือนเต็มเดือน กรุณาตรวจสอบวันเริ่มงานในหน้า HR'}
+            </span>
+          </div>
+        )}
+
         {loading ? (
           <div className="p-12 text-center text-slate-400 text-xs">
             <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-500" />
@@ -3906,19 +4016,51 @@ function EmployeePayrollSlipModal({
                     รายการเงินได้ (Earnings)
                   </span>
                   <span className="text-[11px] font-semibold text-slate-500">
-                    ค่าแรง/ชม.: {fmtMoney(displayedValues.hourlyRate)} บาท (เงินเดือน ÷ 30 ÷ 8)
+                    ค่าแรง/ชม.: {fmtMoney(displayedValues.hourlyRate)} บาท ({displayedValues.proration ? 'เงินเดือนเต็ม' : 'เงินเดือน'} ÷ 30 ÷ 8)
                   </span>
                 </div>
 
                 {/* Base Salary (Read-only calculated from hr_private) */}
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/70">
-                  <div>
+                <div className="flex items-start justify-between gap-2 py-1.5 border-b border-slate-100 dark:border-slate-800/70">
+                  <div className="min-w-0">
                     <div className="font-bold text-slate-800 dark:text-slate-200">
                       เงินเดือนพื้นฐาน (Salary)
                     </div>
                     <div className="text-[10px] text-slate-400">ดึงจากข้อมูลลับ HR (แก้ไขไม่ได้ในหน้านี้)</div>
+                    {displayedValues.proration && displayedValues.proration.fullSalary > 0 && (
+                      <div className="mt-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        เริ่มงาน {formatStartDateThaiDayMonth(displayedValues.proration.startDate)} นับ {displayedValues.proration.paidDays} วัน (
+                        {displayedValues.proration.fullSalary.toLocaleString('th-TH', {
+                          minimumFractionDigits: Number.isInteger(displayedValues.proration.fullSalary) ? 0 : 2,
+                          maximumFractionDigits: 2,
+                        })}{' '}
+                        ÷ 30 × {displayedValues.proration.paidDays})
+                      </div>
+                    )}
+                    {startsAfterCycleEnd && liveCalc?.prorationInfo && (
+                      <div className="mt-1 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                        เริ่มงาน {formatStartDateThaiDayMonth(liveCalc.prorationInfo.startDate)} หลังวันสุดท้ายของรอบ (คิดเงินเดือน 0.00 บาท)
+                      </div>
+                    )}
+                    {isMissingStartDate && (
+                      <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300/80 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                        ยังไม่ได้ใส่วันเริ่มงาน — ระบบคิดเต็มเดือน
+                      </div>
+                    )}
+                    {isInvalidStartDate && (
+                      <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300/80 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                        รูปแบบวันเริ่มงานไม่ถูกต้อง — ระบบคิดเต็มเดือน
+                      </div>
+                    )}
                   </div>
-                  <div className="font-mono font-bold text-slate-900 dark:text-white text-sm">
+                  <div
+                    className={clsx(
+                      'font-mono font-bold text-sm shrink-0',
+                      startsAfterCycleEnd
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-900 dark:text-white'
+                    )}
+                  >
                     {fmtMoney(displayedValues.salary)}
                   </div>
                 </div>
@@ -4516,6 +4658,7 @@ function EmployeePayrollSlipModal({
                         loading ||
                         !multipliersReady ||
                         !hasSalary ||
+                        startsAfterCycleEnd ||
                         savingAction !== null
                       }
                       onClick={() => handleSave('confirmed')}
@@ -4523,7 +4666,10 @@ function EmployeePayrollSlipModal({
                       title={
                         !hasSalary
                           ? 'ไม่สามารถยืนยันได้เนื่องจากพนักงานยังไม่มีเงินเดือนในข้อมูลลับ HR'
-                          : 'ยืนยันสลิปเงินเดือน'
+                          : startsAfterCycleEnd
+                            ? blockConfirmReason ||
+                              'ไม่สามารถยืนยันได้เนื่องจากวันเริ่มงานอยู่หลังวันสุดท้ายของรอบเงินเดือน'
+                            : 'ยืนยันสลิปเงินเดือน'
                       }
                     >
                       <FileCheck2 className="w-3.5 h-3.5" />

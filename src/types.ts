@@ -563,6 +563,12 @@ export interface PayrollLeaveDays {
   other?: number;
 }
 
+export interface PayrollSalaryProration {
+  fullSalary: number;
+  startDate: string;
+  paidDays: number;
+}
+
 export interface PayrollSlip {
   id?: string; // <cycleKey>_<employeeId>
   employeeId: string;
@@ -571,6 +577,7 @@ export interface PayrollSlip {
   payDate: string; // YYYY-MM-DD แอดมินเลือก
   status: PayrollSlipStatus; // 'draft' | 'confirmed'
   salary: number;
+  proration?: PayrollSalaryProration;
   hourlyRate: number;
   otLines: PayrollOTLines;
   otTotal: number;

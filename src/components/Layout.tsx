@@ -5,7 +5,7 @@ import { Logo } from './Logo';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ClockOutConfirmModal } from './ClockOutConfirmModal';
 import { NotificationCenter, TechNotificationItem } from './NotificationCenter';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { playNotificationChime } from '../lib/sound';
 import { 
@@ -168,13 +168,16 @@ export function Layout() {
   const [showTechModal, setShowTechModal] = useState(false);
   const [showOTModal, setShowOTModal] = useState(false);
   const [otDefaultTab, setOtDefaultTab] = useState<'my' | 'admin' | 'new'>('my');
-  const [pendingOTCount, setPendingOTCount] = useState(0);
+  const [myPendingOTCount, setMyPendingOTCount] = useState(0);
+  const [adminPendingOTCount, setAdminPendingOTCount] = useState(0);
   const [showAdvanceModal, setShowAdvanceModal] = useState(false);
   const [advanceDefaultTab, setAdvanceDefaultTab] = useState<'my' | 'admin' | 'new'>('my');
-  const [pendingAdvanceCount, setPendingAdvanceCount] = useState(0);
+  const [myPendingAdvanceCount, setMyPendingAdvanceCount] = useState(0);
+  const [adminPendingAdvanceCount, setAdminPendingAdvanceCount] = useState(0);
   const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [leaveDefaultTab, setLeaveDefaultTab] = useState<'my' | 'new'>('my');
-  const [pendingLeaveCount, setPendingLeaveCount] = useState(0);
+  const [myPendingLeaveCount, setMyPendingLeaveCount] = useState(0);
+  const [adminPendingLeaveCount, setAdminPendingLeaveCount] = useState(0);
   const [showToolsDropdown, setShowToolsDropdown] = useState(false);
   const toolsDropdownRef = useRef<HTMLDivElement | null>(null);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
@@ -197,6 +200,7 @@ export function Layout() {
   const knownTechStatusRef = useRef<Map<string, string>>(new Map());
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const lastBadgeLoadTimeRef = useRef<number>(0);
+  const lastBadgeKeyRef = useRef<string>('');
   const isOffWork = user?.workStatus === 'off_work';
 
   const {
@@ -205,11 +209,28 @@ export function Layout() {
     canAccessHRPage,
     manageRoles,
     viewOTAdmin,
+    approveOT,
     viewAdvanceAdmin,
+    approveAdvance,
     viewAllLeave,
+    approveLeave,
     viewAllTechnicalIssues,
     editHRPrivate,
   } = usePermissions();
+
+  const canSeeAdminOT = viewOTAdmin || approveOT;
+  const canSeeAdminAdvance = viewAdvanceAdmin || approveAdvance;
+  const canSeeAdminLeave = viewAllLeave || approveLeave;
+
+  const myPendingRequestsCount = myPendingOTCount + myPendingAdvanceCount + myPendingLeaveCount;
+  const hrPendingTotalCount =
+    pendingProfileReqCount + adminPendingOTCount + adminPendingAdvanceCount + adminPendingLeaveCount;
+  const fallbackAdminApprovalCount = !canAccessHRPage
+    ? (canSeeAdminOT ? adminPendingOTCount : 0) +
+      (canSeeAdminAdvance ? adminPendingAdvanceCount : 0) +
+      (canSeeAdminLeave ? adminPendingLeaveCount : 0)
+    : 0;
+  const toolsButtonBadgeCount = pendingTechCount + fallbackAdminApprovalCount;
 
   useEffect(() => {
     if (!manageRoles) {
@@ -297,16 +318,111 @@ export function Layout() {
     setTechNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   };
 
-  // Listen to technical_issues, overtime_requests, and advance_requests using filtered queries
-  // (Admins listen only to pending/in_progress items; Employees listen only to their own items)
+  const refreshOTBadge = async () => {
+    if (!user?.uid) return;
+    try {
+      const q = canSeeAdminOT
+        ? query(collection(db, 'overtime_requests'), where('status', '==', 'pending'), limit(300))
+        : query(collection(db, 'overtime_requests'), where('employeeId', '==', user.uid), limit(300));
+      const snap = await getDocs(q);
+      let myCount = 0;
+      let adminCount = 0;
+      snap.forEach((doc) => {
+        const d = doc.data() as Record<string, any>;
+        if (d.status !== 'pending') return;
+        if (d.employeeId === user.uid) {
+          myCount++;
+        } else if (canSeeAdminOT) {
+          adminCount++;
+        }
+      });
+      setMyPendingOTCount(myCount);
+      setAdminPendingOTCount(adminCount);
+    } catch {
+      // ignore permission error while auth is transitioning
+    }
+  };
+
+  const refreshAdvanceBadge = async () => {
+    if (!user?.uid) return;
+    try {
+      const q = canSeeAdminAdvance
+        ? query(collection(db, 'advance_requests'), where('status', '==', 'pending'), limit(300))
+        : query(collection(db, 'advance_requests'), where('employeeId', '==', user.uid), limit(300));
+      const snap = await getDocs(q);
+      let myCount = 0;
+      let adminCount = 0;
+      snap.forEach((doc) => {
+        const d = doc.data() as Record<string, any>;
+        if (d.status !== 'pending') return;
+        if (d.employeeId === user.uid) {
+          myCount++;
+        } else if (canSeeAdminAdvance) {
+          adminCount++;
+        }
+      });
+      setMyPendingAdvanceCount(myCount);
+      setAdminPendingAdvanceCount(adminCount);
+    } catch {
+      // ignore permission error while auth is transitioning
+    }
+  };
+
+  const refreshLeaveBadge = async () => {
+    if (!user?.uid) return;
+    try {
+      const q = canSeeAdminLeave
+        ? query(collection(db, 'leave_requests'), where('status', '==', 'pending'), limit(300))
+        : query(collection(db, 'leave_requests'), where('employeeId', '==', user.uid), limit(300));
+      const snap = await getDocs(q);
+      let myCount = 0;
+      let adminCount = 0;
+      snap.forEach((doc) => {
+        const d = doc.data() as Record<string, any>;
+        if (d.status !== 'pending') return;
+        if (d.employeeId === user.uid) {
+          myCount++;
+        } else if (canSeeAdminLeave) {
+          adminCount++;
+        }
+      });
+      setMyPendingLeaveCount(myCount);
+      setAdminPendingLeaveCount(adminCount);
+    } catch {
+      // ignore if rules not yet deployed or transitioning
+    }
+  };
+
+  // Load pending badge counts using filtered queries (no continuous listeners, 5-minute cooldown)
+  // Splits own pending requests (shown on /me) from others' pending approvals (shown on HR / approver menu)
   useEffect(() => {
     if (!user?.uid) {
       setPendingTechCount(0);
-      setPendingOTCount(0);
-      setPendingAdvanceCount(0);
-      setPendingLeaveCount(0);
+      setMyPendingOTCount(0);
+      setAdminPendingOTCount(0);
+      setMyPendingAdvanceCount(0);
+      setAdminPendingAdvanceCount(0);
+      setMyPendingLeaveCount(0);
+      setAdminPendingLeaveCount(0);
+      setPendingProfileReqCount(0);
       setTechNotifications([]);
+      lastBadgeKeyRef.current = '';
+      lastBadgeLoadTimeRef.current = 0;
       return;
+    }
+
+    const badgeKey = [
+      user.uid,
+      viewAllTechnicalIssues,
+      canSeeAdminOT,
+      canSeeAdminAdvance,
+      canSeeAdminLeave,
+      editHRPrivate,
+    ].join('|');
+
+    if (lastBadgeKeyRef.current !== badgeKey) {
+      lastBadgeKeyRef.current = badgeKey;
+      lastBadgeLoadTimeRef.current = 0;
     }
 
     const qTech = viewAllTechnicalIssues
@@ -319,19 +435,6 @@ export function Layout() {
           where('reporterId', '==', user.uid)
         );
 
-    const otQuery = viewOTAdmin
-      ? query(collection(db, 'overtime_requests'), where('status', '==', 'pending'))
-      : query(collection(db, 'overtime_requests'), where('employeeId', '==', user.uid));
-
-    const advanceQuery = viewAdvanceAdmin
-      ? query(collection(db, 'advance_requests'), where('status', '==', 'pending'))
-      : query(collection(db, 'advance_requests'), where('employeeId', '==', user.uid));
-
-    const leaveQuery = viewAllLeave
-      ? query(collection(db, 'leave_requests'), where('status', '==', 'pending'))
-      : query(collection(db, 'leave_requests'), where('employeeId', '==', user.uid));
-
-    // Load pending badge counts once on mount/user change via getDocs (no continuous listeners, 5-minute cooldown)
     const loadBadgeCounts = async () => {
       const now = Date.now();
       if (now - lastBadgeLoadTimeRef.current < 5 * 60 * 1000) {
@@ -368,33 +471,11 @@ export function Layout() {
         setTechNotifications(notifsList);
         setPendingTechCount(count);
 
-        const snapOT = await getDocs(otQuery);
-        let pendingOT = 0;
-        snapOT.forEach((doc) => {
-          const d = doc.data() as Record<string, any>;
-          if (d.status === 'pending') pendingOT++;
-        });
-        setPendingOTCount(pendingOT);
-
-        const snapAdv = await getDocs(advanceQuery);
-        let pendingAdv = 0;
-        snapAdv.forEach((doc) => {
-          const d = doc.data() as Record<string, any>;
-          if (d.status === 'pending') pendingAdv++;
-        });
-        setPendingAdvanceCount(pendingAdv);
-
-        try {
-          const snapLeave = await getDocs(leaveQuery);
-          let pendingLv = 0;
-          snapLeave.forEach((doc) => {
-            const d = doc.data() as Record<string, any>;
-            if (d.status === 'pending') pendingLv++;
-          });
-          setPendingLeaveCount(pendingLv);
-        } catch {
-          // ignore if rules not yet deployed or transitioning
-        }
+        await Promise.all([
+          refreshOTBadge(),
+          refreshAdvanceBadge(),
+          refreshLeaveBadge(),
+        ]);
 
         if (editHRPrivate) {
           const pendingProfCount = await fetchPendingProfileRequestsCount().catch(() => 0);
@@ -415,18 +496,8 @@ export function Layout() {
         setPendingProfileReqCount(c);
       }
     };
-    const handleRefreshLeaveBadge = async () => {
-      try {
-        const snapLeave = await getDocs(leaveQuery);
-        let pendingLv = 0;
-        snapLeave.forEach((doc) => {
-          const d = doc.data() as Record<string, any>;
-          if (d.status === 'pending') pendingLv++;
-        });
-        setPendingLeaveCount(pendingLv);
-      } catch {
-        // ignore
-      }
+    const handleRefreshLeaveBadge = () => {
+      refreshLeaveBadge();
     };
     window.addEventListener('hr-profile-requests-updated', handleRefreshProfileReqBadge);
     window.addEventListener('leave-requests-updated', handleRefreshLeaveBadge);
@@ -439,9 +510,9 @@ export function Layout() {
     user?.username,
     user?.role,
     viewAllTechnicalIssues,
-    viewOTAdmin,
-    viewAdvanceAdmin,
-    viewAllLeave,
+    canSeeAdminOT,
+    canSeeAdminAdvance,
+    canSeeAdminLeave,
     editHRPrivate,
   ]);
 
@@ -460,15 +531,19 @@ export function Layout() {
     };
 
     const handleOpenOT = (e: any) => {
-      if (e.detail?.tab) {
+      if (e.detail?.tab === 'new' || e.detail?.tab === 'admin' || e.detail?.tab === 'my') {
         setOtDefaultTab(e.detail.tab);
+      } else {
+        setOtDefaultTab('my');
       }
       setShowOTModal(true);
     };
 
     const handleOpenAdvance = (e: any) => {
-      if (e.detail?.tab) {
+      if (e.detail?.tab === 'new' || e.detail?.tab === 'admin' || e.detail?.tab === 'my') {
         setAdvanceDefaultTab(e.detail.tab);
+      } else {
+        setAdvanceDefaultTab('my');
       }
       setShowAdvanceModal(true);
     };
@@ -480,6 +555,10 @@ export function Layout() {
         setLeaveDefaultTab('my');
       }
       setShowLeaveModal(true);
+    };
+
+    const handleOpenShift = () => {
+      setShowShiftModal(true);
     };
 
     const handleOpenMessenger = (e: any) => {
@@ -507,6 +586,7 @@ export function Layout() {
     window.addEventListener('open-ot-modal', handleOpenOT);
     window.addEventListener('open-advance-modal', handleOpenAdvance);
     window.addEventListener('open-leave-modal', handleOpenLeave);
+    window.addEventListener('open-shift-modal', handleOpenShift);
     window.addEventListener('open-messenger-modal', handleOpenMessenger);
     window.addEventListener('open-employee-qr-modal', handleOpenEmployeeQR);
     return () => {
@@ -514,6 +594,7 @@ export function Layout() {
       window.removeEventListener('open-ot-modal', handleOpenOT);
       window.removeEventListener('open-advance-modal', handleOpenAdvance);
       window.removeEventListener('open-leave-modal', handleOpenLeave);
+      window.removeEventListener('open-shift-modal', handleOpenShift);
       window.removeEventListener('open-messenger-modal', handleOpenMessenger);
       window.removeEventListener('open-employee-qr-modal', handleOpenEmployeeQR);
     };
@@ -627,13 +708,42 @@ export function Layout() {
                         ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs font-bold' 
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     )}
-                    title="ระบบพนักงาน HR"
+                    title={
+                      hrPendingTotalCount > 0
+                        ? `ระบบพนักงาน HR (รออนุมัติทั้งหมด ${hrPendingTotalCount} รายการ)`
+                        : 'ระบบพนักงาน HR'
+                    }
                   >
                     <Users className="w-4 h-4 shrink-0" />
                     <span className="hidden xl:inline">HR</span>
-                    {pendingProfileReqCount > 0 && (
+                    {hrPendingTotalCount > 0 && (
                       <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
-                        {pendingProfileReqCount}
+                        {hrPendingTotalCount}
+                      </span>
+                    )}
+                  </Link>
+                )}
+
+                {!user?.isRoleOnlyUser && (
+                  <Link
+                    to="/me"
+                    className={clsx(
+                      'inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
+                      location.pathname === '/me'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs font-bold'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    )}
+                    title={
+                      myPendingRequestsCount > 0
+                        ? `ข้อมูลของฉัน (คำขอของฉันรออนุมัติ ${myPendingRequestsCount} รายการ)`
+                        : 'ข้อมูลของฉัน (ลา, OT, เบิกเงิน, สลิป, โปรไฟล์)'
+                    }
+                  >
+                    <User className="w-4 h-4 shrink-0" />
+                    <span className="hidden xl:inline">ข้อมูลของฉัน</span>
+                    {myPendingRequestsCount > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-white tabular-nums">
+                        {myPendingRequestsCount}
                       </span>
                     )}
                   </Link>
@@ -669,19 +779,19 @@ export function Layout() {
                       'relative inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer',
                       showToolsDropdown
                         ? 'bg-indigo-600 text-white shadow-2xs'
-                        : (pendingOTCount > 0 || pendingAdvanceCount > 0 || pendingLeaveCount > 0 || pendingTechCount > 0)
+                        : toolsButtonBadgeCount > 0
                         ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 hover:bg-amber-500/25'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     )}
-                    title="บริการและคำขอ (OT, ขอลางาน, เบิกแอดวานซ์, เรทผ่อน, แจ้งปัญหา)"
+                    title="บริการและเครื่องมือ (Agent, เรทผ่อน, แมสเซนเจอร์, QR, แจ้งปัญหา)"
                   >
                     <Layers className={clsx("w-4 h-4 shrink-0", showToolsDropdown ? "text-white" : "text-indigo-500")} />
                     <span className="hidden xl:inline">บริการ & คำขอ</span>
                     
                     {/* Badge รวมเตือนรายการรอดำเนินการ */}
-                    {(pendingOTCount > 0 || pendingAdvanceCount > 0 || pendingLeaveCount > 0 || pendingTechCount > 0) && (
+                    {toolsButtonBadgeCount > 0 && (
                       <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
-                        {pendingOTCount + pendingAdvanceCount + pendingLeaveCount + pendingTechCount}
+                        {toolsButtonBadgeCount}
                       </span>
                     )}
 
@@ -719,98 +829,128 @@ export function Layout() {
                         </div>
                       </Link>
 
-                      {/* 1. ขอเบิกเงินแอดวานซ์ */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowToolsDropdown(false);
-                          setAdvanceDefaultTab(viewAdvanceAdmin ? 'admin' : 'my');
-                          setShowAdvanceModal(true);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 shrink-0">
-                            <Banknote className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
-                              ขอเบิกเงินแอดวานซ์
+                      {/* 1. ลิงก์ย้าย ลา OT เบิกเงิน ไปที่หน้า /me */}
+                      {!user?.isRoleOnlyUser && (
+                        <Link
+                          to="/me"
+                          onClick={() => setShowToolsDropdown(false)}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 transition group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 shrink-0">
+                              <User className="w-4 h-4" />
                             </span>
-                            <span className="text-[11px] text-slate-400 block truncate">
-                              ตัดรอบทุกวันที่ 25 · แนบสลิปโอน
-                            </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 block leading-snug group-hover:text-indigo-600 dark:group-hover:text-indigo-200">
+                                ลา OT เบิกเงิน ย้ายไปที่ข้อมูลของฉันแล้ว
+                              </span>
+                              <span className="text-[11px] text-slate-400 block truncate">
+                                แตะเพื่อเปิดหน้าข้อมูลของฉัน
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        {pendingAdvanceCount > 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shrink-0 tabular-nums">
-                            {pendingAdvanceCount}
-                          </span>
-                        )}
-                      </button>
+                          {myPendingRequestsCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0 tabular-nums">
+                              {myPendingRequestsCount}
+                            </span>
+                          )}
+                        </Link>
+                      )}
 
-                      {/* 2. ระบบขอและอนุมัติ OT */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowToolsDropdown(false);
-                          setOtDefaultTab(viewOTAdmin ? 'admin' : 'my');
-                          setShowOTModal(true);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 shrink-0">
-                            <Clock className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
-                              ระบบขอและอนุมัติ OT
+                      {/* ทางเข้าสำรองสำหรับผู้อนุมัติที่ไม่มีสิทธิ์เข้าหน้า HR */}
+                      {!canAccessHRPage && canSeeAdminAdvance && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsDropdown(false);
+                            setAdvanceDefaultTab('admin');
+                            setShowAdvanceModal(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 shrink-0">
+                              <Banknote className="w-4 h-4" />
                             </span>
-                            <span className="text-[11px] text-slate-400 block truncate">
-                              บันทึกเวลาทำงานล่วงเวลา
-                            </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                                อนุมัติเบิกเงินแอดวานซ์
+                              </span>
+                              <span className="text-[11px] text-slate-400 block truncate">
+                                ตรวจสอบและอนุมัติคำขอเบิกเงิน
+                              </span>
+                            </div>
                           </div>
-                        </div>
-
-                        {pendingOTCount > 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0 tabular-nums">
-                            {pendingOTCount}
-                          </span>
-                        )}
-                      </button>
-
-                      {/* 3. ขอลางาน */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowToolsDropdown(false);
-                          setLeaveDefaultTab('my');
-                          setShowLeaveModal(true);
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span className="p-2 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-600 dark:text-teal-400 shrink-0">
-                            <CalendarOff className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-teal-600 dark:group-hover:text-teal-400">
-                              ขอลางาน
+                          {adminPendingAdvanceCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shrink-0 tabular-nums">
+                              {adminPendingAdvanceCount}
                             </span>
-                            <span className="text-[11px] text-slate-400 block truncate">
-                              ลาป่วย ลากิจ พักร้อน ลาคลอด · ดูโควต้า
+                          )}
+                        </button>
+                      )}
+
+                      {!canAccessHRPage && canSeeAdminOT && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsDropdown(false);
+                            setOtDefaultTab('admin');
+                            setShowOTModal(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 shrink-0">
+                              <Clock className="w-4 h-4" />
                             </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                                อนุมัติคำขอ OT
+                              </span>
+                              <span className="text-[11px] text-slate-400 block truncate">
+                                ตรวจสอบและอนุมัติเวลาล่วงเวลา
+                              </span>
+                            </div>
                           </div>
-                        </div>
+                          {adminPendingOTCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0 tabular-nums">
+                              {adminPendingOTCount}
+                            </span>
+                          )}
+                        </button>
+                      )}
 
-                        {pendingLeaveCount > 0 && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-600 text-white shrink-0 tabular-nums">
-                            {pendingLeaveCount}
-                          </span>
-                        )}
-                      </button>
+                      {!canAccessHRPage && canSeeAdminLeave && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowToolsDropdown(false);
+                            setLeaveDefaultTab('my');
+                            setShowLeaveModal(true);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="p-2 rounded-xl bg-teal-50 dark:bg-teal-950/80 text-teal-600 dark:text-teal-400 shrink-0">
+                              <CalendarOff className="w-4 h-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block group-hover:text-teal-600 dark:group-hover:text-teal-400">
+                                ตรวจสอบคำขอลางาน
+                              </span>
+                              <span className="text-[11px] text-slate-400 block truncate">
+                                รายการใบลารออนุมัติ
+                              </span>
+                            </div>
+                          </div>
+                          {adminPendingLeaveCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-600 text-white shrink-0 tabular-nums">
+                              {adminPendingLeaveCount}
+                            </span>
+                          )}
+                        </button>
+                      )}
 
                       {/* 4. ตารางรีไฟแนนซ์ iPhone */}
                       <button
@@ -1255,7 +1395,11 @@ export function Layout() {
         <Suspense fallback={<ModalLoadingFallback />}>
           <OvertimeModal
             isOpen={showOTModal}
-            onClose={() => setShowOTModal(false)}
+            onClose={() => {
+              setShowOTModal(false);
+              window.dispatchEvent(new CustomEvent('me-modal-closed', { detail: { type: 'ot' } }));
+              refreshOTBadge();
+            }}
             defaultTab={otDefaultTab}
           />
         </Suspense>
@@ -1266,7 +1410,11 @@ export function Layout() {
         <Suspense fallback={<ModalLoadingFallback />}>
           <AdvanceModal
             isOpen={showAdvanceModal}
-            onClose={() => setShowAdvanceModal(false)}
+            onClose={() => {
+              setShowAdvanceModal(false);
+              window.dispatchEvent(new CustomEvent('me-modal-closed', { detail: { type: 'advance' } }));
+              refreshAdvanceBadge();
+            }}
             defaultTab={advanceDefaultTab}
           />
         </Suspense>
@@ -1277,7 +1425,11 @@ export function Layout() {
         <Suspense fallback={<ModalLoadingFallback />}>
           <LeaveModal
             isOpen={showLeaveModal}
-            onClose={() => setShowLeaveModal(false)}
+            onClose={() => {
+              setShowLeaveModal(false);
+              window.dispatchEvent(new CustomEvent('me-modal-closed', { detail: { type: 'leave' } }));
+              refreshLeaveBadge();
+            }}
             defaultTab={leaveDefaultTab}
           />
         </Suspense>
@@ -1410,26 +1562,24 @@ export function Layout() {
       {user && (
         <MobileBottomNav
           user={user}
-          pendingOTCount={pendingOTCount}
-          pendingAdvanceCount={pendingAdvanceCount}
-          pendingLeaveCount={pendingLeaveCount}
+          myPendingRequestsCount={myPendingRequestsCount}
+          hrPendingTotalCount={hrPendingTotalCount}
+          adminPendingOTCount={adminPendingOTCount}
+          adminPendingAdvanceCount={adminPendingAdvanceCount}
+          adminPendingLeaveCount={adminPendingLeaveCount}
           pendingTechCount={pendingTechCount}
-          pendingProfileReqCount={pendingProfileReqCount}
           pendingAccessReqCount={pendingAccessReqCount}
           onOpenOT={() => {
-            setOtDefaultTab(viewOTAdmin ? 'admin' : 'my');
+            setOtDefaultTab(canSeeAdminOT ? 'admin' : 'my');
             setShowOTModal(true);
           }}
           onOpenAdvance={() => {
-            setAdvanceDefaultTab(viewAdvanceAdmin ? 'admin' : 'my');
+            setAdvanceDefaultTab(canSeeAdminAdvance ? 'admin' : 'my');
             setShowAdvanceModal(true);
           }}
           onOpenLeave={() => {
             setLeaveDefaultTab('my');
             setShowLeaveModal(true);
-          }}
-          onOpenShift={() => {
-            setShowShiftModal(true);
           }}
           onOpenRefinance={() => {
             setRefinanceModalModel(undefined);

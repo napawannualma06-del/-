@@ -192,13 +192,13 @@ export const PERMISSION_RULES: Record<PermissionKey, PermissionRuleDefinition> =
     description: 'อนุมัติ ปฏิเสธ และแนบสลิปโอนเงินเบิกล่วงหน้า',
   },
   viewAllLeave: {
-    roles: ['hr', 'executive', 'super'],
+    roles: ['supervisor', 'hr', 'executive', 'super'],
     readOnlyRoles: ['executive'],
     menuName: 'ลางานรวมทุกคน (หน้า HR)',
     description: 'ดูรายการขอลางานและสรุปวันลาของพนักงานทั้งหมดในระบบ',
   },
   approveLeave: {
-    roles: ['hr', 'super'],
+    roles: ['supervisor', 'hr', 'super'],
     menuName: 'อนุมัติ / ยกเลิกการลางาน',
     description: 'อนุมัติ ไม่อนุมัติ และยกเลิกใบลาที่อนุมัติแล้วพร้อมอัปเดตตารางกะ',
   },
@@ -376,7 +376,7 @@ export function computePermissions(
   const viewAdvanceAdmin = can(PERMISSION_RULES.viewAdvanceAdmin.roles);
   const approveAdvance = can(PERMISSION_RULES.approveAdvance.roles);
 
-  // 4.5 ลางาน: hr, super อนุมัติ/ยกเลิกได้; executive ดูอย่างเดียว
+  // 4.5 ลางาน: supervisor, hr, super อนุมัติ/ยกเลิกได้; executive ดูอย่างเดียว
   const viewAllLeave = can(PERMISSION_RULES.viewAllLeave.roles);
   const approveLeave = can(PERMISSION_RULES.approveLeave.roles);
 

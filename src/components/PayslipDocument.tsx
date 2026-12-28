@@ -741,6 +741,21 @@ export const PayslipDocument = React.forwardRef<HTMLDivElement, PayslipDocumentP
                       <div style={{ fontWeight: 400, fontSize: '11px', color: '#333333' }}>
                         Salary/Wage
                       </div>
+                      {slip.proration &&
+                        slip.proration.startDate &&
+                        typeof slip.proration.paidDays === 'number' && (
+                          <div
+                            style={{
+                              fontWeight: 400,
+                              fontSize: '10.5px',
+                              color: '#444444',
+                              marginTop: '1px',
+                            }}
+                          >
+                            เริ่มงาน {formatDateThaiBuddhist(slip.proration.startDate)} นับ{' '}
+                            {slip.proration.paidDays} วัน
+                          </div>
+                        )}
                     </div>
                     <div
                       style={{

@@ -358,12 +358,12 @@ export function LeaveModal({ isOpen, onClose, defaultTab = 'my' }: LeaveModalPro
             <li>เลือกประเภทลา และวันที่ลา</li>
             <li>ใส่เหตุผล แล้วกดส่ง</li>
             <li>
-              รอ HR อนุมัติ ดูผลได้ที่{' '}
+              รอ HR หรือหัวหน้างานอนุมัติ ดูผลได้ที่{' '}
               <strong className="text-slate-900 dark:text-white">&quot;ประวัติการลาของฉัน&quot;</strong>
             </li>
           </ol>
           <p className="text-xs text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200/90 dark:border-amber-800/80 rounded-lg px-3 py-2 leading-relaxed">
-            <strong>หมายเหตุ:</strong> ลากิจและพักร้อนควรแจ้งล่วงหน้าอย่างน้อย 3 วัน / ส่งผิดลบเองได้ ถ้า HR ยังไม่อนุมัติ
+            <strong>หมายเหตุ:</strong> ลากิจและพักร้อนควรแจ้งล่วงหน้าอย่างน้อย 3 วัน / ส่งผิดลบเองได้ ถ้า HR หรือหัวหน้างานยังไม่อนุมัติ
           </p>
         </div>
       )}
@@ -511,7 +511,7 @@ export function LeaveModal({ isOpen, onClose, defaultTab = 'my' }: LeaveModalPro
                       ส่งคำขอลางานเรียบร้อยแล้ว
                     </h4>
                     <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1">
-                      คำขอของคุณถูกส่งให้ฝ่ายบุคคล (HR) พิจารณาแล้ว กำลังพากลับไปยังประวัติการลา...
+                      คำขอของคุณถูกส่งแล้ว รอ HR หรือหัวหน้างานอนุมัติ กำลังพากลับไปยังประวัติการลา...
                     </p>
                   </div>
                 ) : (

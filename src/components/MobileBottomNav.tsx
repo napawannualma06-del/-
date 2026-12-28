@@ -31,16 +31,16 @@ import { SYSTEM_ROLE_LABELS } from '../lib/hrService';
 
 interface MobileBottomNavProps {
   user: any;
-  pendingOTCount: number;
-  pendingAdvanceCount: number;
-  pendingLeaveCount?: number;
+  myPendingRequestsCount?: number;
+  hrPendingTotalCount?: number;
+  adminPendingOTCount?: number;
+  adminPendingAdvanceCount?: number;
+  adminPendingLeaveCount?: number;
   pendingTechCount: number;
-  pendingProfileReqCount?: number;
   pendingAccessReqCount?: number;
   onOpenOT: () => void;
   onOpenAdvance: () => void;
   onOpenLeave?: () => void;
-  onOpenShift?: () => void;
   onOpenRefinance: () => void;
   onOpenMessenger: () => void;
   onOpenEmployeeQR: () => void;
@@ -55,16 +55,16 @@ interface MobileBottomNavProps {
 
 export function MobileBottomNav({
   user,
-  pendingOTCount,
-  pendingAdvanceCount,
-  pendingLeaveCount = 0,
+  myPendingRequestsCount = 0,
+  hrPendingTotalCount = 0,
+  adminPendingOTCount = 0,
+  adminPendingAdvanceCount = 0,
+  adminPendingLeaveCount = 0,
   pendingTechCount,
-  pendingProfileReqCount = 0,
   pendingAccessReqCount = 0,
   onOpenOT,
   onOpenAdvance,
   onOpenLeave,
-  onOpenShift,
   onOpenRefinance,
   onOpenMessenger,
   onOpenEmployeeQR,
@@ -78,19 +78,38 @@ export function MobileBottomNav({
 }: MobileBottomNavProps) {
   const location = useLocation();
   const [showDrawer, setShowDrawer] = useState(false);
-  const totalAlertCount = pendingOTCount + pendingAdvanceCount + pendingLeaveCount + pendingTechCount;
   const {
     effectiveSystemRole,
-    viewAdminDashboard,
     canAccessHRPage,
     manageRoles,
     manageApiIntegration,
+    viewOTAdmin,
+    approveOT,
+    viewAdvanceAdmin,
+    approveAdvance,
+    viewAllLeave,
+    approveLeave,
   } = usePermissions();
+
+  const showMyProfileTab = !user?.isRoleOnlyUser;
+  const canSeeAdminOT = viewOTAdmin || approveOT;
+  const canSeeAdminAdvance = viewAdvanceAdmin || approveAdvance;
+  const canSeeAdminLeave = viewAllLeave || approveLeave;
+  const fallbackAdminApprovalCount = !canAccessHRPage
+    ? (canSeeAdminOT ? adminPendingOTCount : 0) +
+      (canSeeAdminAdvance ? adminPendingAdvanceCount : 0) +
+      (canSeeAdminLeave ? adminPendingLeaveCount : 0)
+    : 0;
+
+  const totalAlertCount =
+    pendingTechCount +
+    (manageRoles ? pendingAccessReqCount : 0) +
+    fallbackAdminApprovalCount;
 
   const dockColCount =
     3 +
     (canAccessHRPage ? 1 : 0) +
-    (manageRoles ? 1 : 0);
+    (showMyProfileTab ? 1 : 0);
   const gridColsClass =
     dockColCount === 5
       ? 'grid-cols-5'
@@ -180,13 +199,13 @@ export function MobileBottomNav({
                 isActive('/hr') && "bg-indigo-50 dark:bg-indigo-950/60"
               )}>
                 <Users className="w-5 h-5 shrink-0" />
-                {pendingProfileReqCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-rose-500 text-white rounded-full text-[9px] font-extrabold flex items-center justify-center shadow-xs">
-                    {pendingProfileReqCount > 9 ? '9+' : pendingProfileReqCount}
+                {hrPendingTotalCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[14px] h-3.5 px-0.5 bg-rose-500 text-white rounded-full text-[9px] font-extrabold flex items-center justify-center shadow-xs tabular-nums">
+                    {hrPendingTotalCount > 9 ? '9+' : hrPendingTotalCount}
                   </span>
                 )}
               </div>
-              <span className="text-[11px] font-medium tracking-tight mt-0.5">
+              <span className="text-[11px] font-medium tracking-tight mt-0.5 whitespace-nowrap">
                 HR
               </span>
               {isActive('/hr') && (
@@ -195,34 +214,34 @@ export function MobileBottomNav({
             </Link>
           )}
 
-          {/* Tab 3.5: จัดการสิทธิ์ (แสดงเฉพาะ manageRoles) */}
-          {manageRoles && (
+          {/* Tab 4: ของฉัน (/me) */}
+          {showMyProfileTab && (
             <Link
-              to="/roles"
+              to="/me"
               onClick={() => setShowDrawer(false)}
               className={clsx(
                 "flex flex-col items-center justify-center h-full min-h-[44px] rounded-xl transition-all cursor-pointer relative",
-                isActive('/roles')
-                  ? "text-purple-600 dark:text-purple-400 font-bold"
+                isActive('/me')
+                  ? "text-indigo-600 dark:text-indigo-400 font-bold"
                   : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
               )}
             >
               <div className={clsx(
                 "relative p-1 rounded-xl transition-all",
-                isActive('/roles') && "bg-purple-50 dark:bg-purple-950/60"
+                isActive('/me') && "bg-indigo-50 dark:bg-indigo-950/60"
               )}>
-                <Shield className="w-5 h-5 shrink-0" />
-                {pendingAccessReqCount > 0 && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-rose-500 text-white rounded-full text-[9px] font-extrabold flex items-center justify-center shadow-xs">
-                    {pendingAccessReqCount > 9 ? '9+' : pendingAccessReqCount}
+                <User className="w-5 h-5 shrink-0" />
+                {myPendingRequestsCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[14px] h-3.5 px-0.5 bg-amber-500 text-white rounded-full text-[9px] font-extrabold flex items-center justify-center shadow-xs tabular-nums">
+                    {myPendingRequestsCount > 9 ? '9+' : myPendingRequestsCount}
                   </span>
                 )}
               </div>
-              <span className="text-[11px] font-medium tracking-tight mt-0.5">
-                สิทธิ์
+              <span className="text-[11px] font-medium tracking-tight mt-0.5 whitespace-nowrap">
+                ของฉัน
               </span>
-              {isActive('/roles') && (
-                <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-purple-600 dark:bg-purple-400" />
+              {isActive('/me') && (
+                <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-indigo-600 dark:bg-indigo-400" />
               )}
             </Link>
           )}
@@ -297,14 +316,16 @@ export function MobileBottomNav({
 
               {/* Work Status Toggle & My Profile Link */}
               <div className="flex items-center gap-1.5 shrink-0">
-                <Link
-                  to="/me"
-                  onClick={() => setShowDrawer(false)}
-                  className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer shadow-2xs whitespace-nowrap"
-                >
-                  <User className="w-3.5 h-3.5" />
-                  <span>ข้อมูลของฉัน</span>
-                </Link>
+                {showMyProfileTab && (
+                  <Link
+                    to="/me"
+                    onClick={() => setShowDrawer(false)}
+                    className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer shadow-2xs whitespace-nowrap"
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>ข้อมูลของฉัน</span>
+                  </Link>
+                )}
 
                 <button
                   type="button"
@@ -342,6 +363,37 @@ export function MobileBottomNav({
               </button>
             </div>
 
+            {/* ลิงก์เดียวไปหน้าข้อมูลของฉันแทน เบิกแอดวานซ์ / OT / ลางาน / ตารางกะ */}
+            {showMyProfileTab && (
+              <Link
+                to="/me"
+                onClick={() => setShowDrawer(false)}
+                className="mb-3 p-3 bg-indigo-50/80 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/80 rounded-2xl flex items-center justify-between gap-2 text-left active:scale-[0.98] transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="p-2 rounded-xl bg-indigo-600 text-white shrink-0">
+                    <User className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs font-bold text-indigo-900 dark:text-indigo-100 leading-snug">
+                        ลา OT เบิกเงิน ย้ายไปที่ข้อมูลของฉันแล้ว
+                      </span>
+                      {myPendingRequestsCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-white tabular-nums">
+                          {myPendingRequestsCount}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-indigo-600 dark:text-indigo-400 truncate mt-0.5">
+                      รวมคำขอลา OT เบิกล่วงหน้า ตารางกะ และสลิปไว้หน้าเดียว
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-indigo-500 shrink-0" />
+              </Link>
+            )}
+
             {/* Grid of Quick Actions (Touch targets >= 48px) */}
             <div className="grid grid-cols-2 gap-2.5 mb-4">
               {/* 0. รายชื่อ Agent & บัญชีธนาคาร */}
@@ -362,114 +414,97 @@ export function MobileBottomNav({
                   </span>
                 </div>
               </Link>
-              {/* 1. ขอเบิกเงินแอดวานซ์ */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDrawer(false);
-                  onOpenAdvance();
-                }}
-                className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-emerald-300 dark:hover:border-emerald-700"
-              >
-                <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 shrink-0">
-                  <Banknote className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-emerald-600 transition-colors">
-                      เบิกแอดวานซ์
-                    </span>
-                    {pendingAdvanceCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-600 text-white animate-pulse">
-                        {pendingAdvanceCount}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-[10px] text-slate-400 block truncate mt-0.5">
-                    ตัดรอบวันที่ 25
-                  </span>
-                </div>
-              </button>
 
-              {/* 2. ระบบขอและอนุมัติ OT */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDrawer(false);
-                  onOpenOT();
-                }}
-                className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-indigo-300 dark:hover:border-indigo-700"
-              >
-                <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-400 shrink-0">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-indigo-600 transition-colors">
-                      จัดการ OT
-                    </span>
-                    {pendingOTCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-white animate-pulse">
-                        {pendingOTCount}
-                      </span>
-                    )}
+              {/* ทางเข้าสำรองสำหรับผู้อนุมัติที่ไม่มีสิทธิ์เข้าหน้า HR */}
+              {!canAccessHRPage && canSeeAdminAdvance && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDrawer(false);
+                    onOpenAdvance();
+                  }}
+                  className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-emerald-300 dark:hover:border-emerald-700"
+                >
+                  <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-400 shrink-0">
+                    <Banknote className="w-5 h-5" />
                   </div>
-                  <span className="text-[10px] text-slate-400 block truncate mt-0.5">
-                    บันทึกเวลาล่วงเวลา
-                  </span>
-                </div>
-              </button>
-
-              {/* 2.5 ขอลางาน */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDrawer(false);
-                  if (onOpenLeave) onOpenLeave();
-                }}
-                className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-teal-300 dark:hover:border-teal-700"
-              >
-                <div className="p-2 rounded-xl bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-400 shrink-0">
-                  <CalendarOff className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-teal-600 transition-colors">
-                      ขอลางาน
-                    </span>
-                    {pendingLeaveCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-teal-600 text-white animate-pulse">
-                        {pendingLeaveCount}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-emerald-600 transition-colors truncate">
+                        อนุมัติเบิกเงิน
                       </span>
-                    )}
+                      {adminPendingAdvanceCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-600 text-white shrink-0 tabular-nums">
+                          {adminPendingAdvanceCount}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400 block truncate mt-0.5">
+                      คำขอเบิกแอดวานซ์
+                    </span>
                   </div>
-                  <span className="text-[10px] text-slate-400 block truncate mt-0.5">
-                    ลาป่วย ลากิจ พักร้อน
-                  </span>
-                </div>
-              </button>
+                </button>
+              )}
 
-              {/* 3. ตารางกะงาน */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowDrawer(false);
-                  if (onOpenShift) onOpenShift();
-                }}
-                className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-indigo-300 dark:hover:border-indigo-700"
-              >
-                <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 shrink-0">
-                  <CalendarCheck className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-indigo-600 transition-colors">
-                    ตารางกะงาน
-                  </span>
-                  <span className="text-[10px] text-slate-400 block truncate mt-0.5">
-                    เช็คกะ & วันหยุด
-                  </span>
-                </div>
-              </button>
+              {!canAccessHRPage && canSeeAdminOT && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDrawer(false);
+                    onOpenOT();
+                  }}
+                  className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-indigo-300 dark:hover:border-indigo-700"
+                >
+                  <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-400 shrink-0">
+                    <Clock className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-indigo-600 transition-colors truncate">
+                        อนุมัติ OT
+                      </span>
+                      {adminPendingOTCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-white shrink-0 tabular-nums">
+                          {adminPendingOTCount}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400 block truncate mt-0.5">
+                      คำขอเวลาล่วงเวลา
+                    </span>
+                  </div>
+                </button>
+              )}
+
+              {!canAccessHRPage && canSeeAdminLeave && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDrawer(false);
+                    if (onOpenLeave) onOpenLeave();
+                  }}
+                  className="p-3 bg-white dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700/80 rounded-2xl flex items-start gap-2.5 text-left active:scale-[0.98] transition cursor-pointer shadow-2xs group hover:border-teal-300 dark:hover:border-teal-700"
+                >
+                  <div className="p-2 rounded-xl bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-400 shrink-0">
+                    <CalendarOff className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block group-hover:text-teal-600 transition-colors truncate">
+                        ตรวจสอบใบลา
+                      </span>
+                      {adminPendingLeaveCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-teal-600 text-white shrink-0 tabular-nums">
+                          {adminPendingLeaveCount}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] text-slate-400 block truncate mt-0.5">
+                      คำขอลางานรออนุมัติ
+                    </span>
+                  </div>
+                </button>
+              )}
 
               {/* 4. ตารางรีไฟแนนซ์ iPhone */}
               <button

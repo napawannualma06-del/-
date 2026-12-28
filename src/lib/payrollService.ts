@@ -16,6 +16,7 @@ import {
   PayrollEmployeeSnapshot,
   PayrollItemDefinition,
   PayrollOTLines,
+  PayrollSalaryProration,
   PayrollSettingsDoc,
   PayrollSlip,
   PayrollSlipItem,
@@ -25,6 +26,7 @@ import {
   DEFAULT_SSO_CAP_AMOUNT,
   DEFAULT_SSO_RATE_PERCENT,
 } from './hrService';
+import { getOTCycleInfo } from './otUtils';
 
 export const DEFAULT_COMPANY_NAME = 'Thunder Cloud';
 
@@ -466,8 +468,248 @@ export async function fetchEmployeeYearConfirmedSlips(
   }
 }
 
+const THAI_SHORT_MONTHS_LABEL = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+interface ParsedLocalDate {
+  year: number;
+  month: number;
+  day: number;
+  date: Date;
+}
+
+/**
+ * แปลงสตริง YYYY-MM-DD เป็นวันที่ท้องถิ่น (Local Date) และตรวจสอบว่ามีอยู่จริงในปฏิทิน
+ * ป้องกันปัญหาเขตเวลาจากการใช้ new Date("YYYY-MM-DD") ซึ่งตีความเป็น UTC
+ */
+function parseLocalDateYMD(dateStr?: string | null): ParsedLocalDate | null {
+  const trimmed = (dateStr || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+    return null;
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+
+  const localDate = new Date(year, month - 1, day);
+  if (
+    localDate.getFullYear() !== year ||
+    localDate.getMonth() !== month - 1 ||
+    localDate.getDate() !== day
+  ) {
+    return null;
+  }
+
+  return { year, month, day, date: localDate };
+}
+
+function compareParsedDates(a: ParsedLocalDate, b: ParsedLocalDate): number {
+  if (a.year !== b.year) return a.year - b.year;
+  if (a.month !== b.month) return a.month - b.month;
+  return a.day - b.day;
+}
+
+/**
+ * นับจำนวนวันปฏิทินตั้งแต่วันเริ่มต้นถึงวันสิ้นสุด (นับรวมทั้งสองวัน)
+ * ใช้เลขวันปฏิทินท้องถิ่นที่ตรวจสอบแล้วแปลงเป็นวันจำนวนเต็มเพื่อไม่ให้ DST/เขตเวลาทำให้คลาด 1 วัน
+ */
+function countCalendarDaysInclusive(from: ParsedLocalDate, to: ParsedLocalDate): number {
+  const fromDayIndex = Date.UTC(from.year, from.month - 1, from.day);
+  const toDayIndex = Date.UTC(to.year, to.month - 1, to.day);
+  return Math.round((toDayIndex - fromDayIndex) / 86400000) + 1;
+}
+
+function formatThaiDayMonthShort(parsed: ParsedLocalDate): string {
+  return `${parsed.day} ${THAI_SHORT_MONTHS_LABEL[parsed.month - 1]}`;
+}
+
+export function formatStartDateThaiDayMonth(dateStr?: string | null): string {
+  const parsed = parseLocalDateYMD(dateStr);
+  if (!parsed) return (dateStr || '').trim() || '-';
+  return formatThaiDayMonthShort(parsed);
+}
+
+export type SalaryProrationStatus =
+  | 'full_month'
+  | 'missing_start_date'
+  | 'invalid_start_date'
+  | 'prorated'
+  | 'after_cycle_end';
+
+export interface SalaryProrationResult {
+  status: SalaryProrationStatus;
+  fullSalary: number;
+  proratedSalary: number;
+  paidDays: number | null;
+  isProrated: boolean;
+  startsAfterCycleEnd: boolean;
+  isMissingStartDate: boolean;
+  isInvalidStartDate: boolean;
+  startDate: string;
+  cycleStartDate: string;
+  cycleEndDate: string;
+  proration?: PayrollSalaryProration;
+  blockConfirmReason?: string;
+}
+
+/**
+ * ฟังก์ชันกลางคำนวณเงินเดือนตามวันเริ่มงานจริงของรอบเงินเดือน (Proration):
+ * - ใช้ช่วงวันของรอบจาก getOTCycleInfo (วันที่ 26 เดือนก่อน ถึง 25 เดือนนี้)
+ * - ก) วันเริ่มงานว่าง รูปแบบผิด หรืออยู่ก่อนหรือตรงกับวันแรกของรอบ = เงินเดือนเต็ม (ไม่คิดตามวัน)
+ * - ข) เริ่มกลางรอบ (cycleStart < startDate <= cycleEnd) =
+ *      min(fullSalary, fullSalary ÷ 30 × จำนวนวันปฏิทินตั้งแต่วันเริ่มงานถึงวันสุดท้ายของรอบ นับรวมทั้งสองวัน) ปัด 2 ตำแหน่ง
+ * - ค) เริ่มหลังวันสุดท้ายของรอบ (startDate > cycleEnd) = 0 และห้ามยืนยันสลิปรอบนั้น
+ */
+export function calculateSalaryProration(
+  fullSalary: number,
+  startDate: string | null | undefined,
+  cycleKey: string
+): SalaryProrationResult {
+  const cleanFullSalary = round2(Math.max(0, Number(fullSalary) || 0));
+  const trimmedStartDate = (startDate || '').trim();
+
+  const cycleMatch = /^(\d{4})-(\d{2})$/.exec((cycleKey || '').trim());
+  const cycleYear = cycleMatch ? Number(cycleMatch[1]) : NaN;
+  const cycleMonth = cycleMatch ? Number(cycleMatch[2]) : NaN;
+
+  if (!cycleMatch || !Number.isInteger(cycleYear) || !Number.isInteger(cycleMonth) || cycleMonth < 1 || cycleMonth > 12) {
+    return {
+      status: trimmedStartDate ? 'full_month' : 'missing_start_date',
+      fullSalary: cleanFullSalary,
+      proratedSalary: cleanFullSalary,
+      paidDays: null,
+      isProrated: false,
+      startsAfterCycleEnd: false,
+      isMissingStartDate: !trimmedStartDate,
+      isInvalidStartDate: false,
+      startDate: trimmedStartDate,
+      cycleStartDate: '',
+      cycleEndDate: '',
+    };
+  }
+
+  const cycleInfo = getOTCycleInfo(cycleYear, cycleMonth);
+  const parsedCycleStart = parseLocalDateYMD(cycleInfo.startDate);
+  const parsedCycleEnd = parseLocalDateYMD(cycleInfo.endDate);
+
+  // ก) วันเริ่มงานว่าง -> คิดเงินเดือนเต็ม
+  if (!trimmedStartDate) {
+    return {
+      status: 'missing_start_date',
+      fullSalary: cleanFullSalary,
+      proratedSalary: cleanFullSalary,
+      paidDays: null,
+      isProrated: false,
+      startsAfterCycleEnd: false,
+      isMissingStartDate: true,
+      isInvalidStartDate: false,
+      startDate: '',
+      cycleStartDate: cycleInfo.startDate,
+      cycleEndDate: cycleInfo.endDate,
+    };
+  }
+
+  const parsedStart = parseLocalDateYMD(trimmedStartDate);
+  // ก) รูปแบบวันเริ่มงานผิด -> คิดเงินเดือนเต็ม
+  if (!parsedStart || !parsedCycleStart || !parsedCycleEnd) {
+    return {
+      status: 'invalid_start_date',
+      fullSalary: cleanFullSalary,
+      proratedSalary: cleanFullSalary,
+      paidDays: null,
+      isProrated: false,
+      startsAfterCycleEnd: false,
+      isMissingStartDate: false,
+      isInvalidStartDate: !parsedStart,
+      startDate: trimmedStartDate,
+      cycleStartDate: cycleInfo.startDate,
+      cycleEndDate: cycleInfo.endDate,
+    };
+  }
+
+  // ก) วันเริ่มงานอยู่ก่อนหรือตรงกับวันแรกของรอบ -> คิดเงินเดือนเต็ม (ไม่คิดตามวัน)
+  if (compareParsedDates(parsedStart, parsedCycleStart) <= 0) {
+    return {
+      status: 'full_month',
+      fullSalary: cleanFullSalary,
+      proratedSalary: cleanFullSalary,
+      paidDays: null,
+      isProrated: false,
+      startsAfterCycleEnd: false,
+      isMissingStartDate: false,
+      isInvalidStartDate: false,
+      startDate: trimmedStartDate,
+      cycleStartDate: cycleInfo.startDate,
+      cycleEndDate: cycleInfo.endDate,
+    };
+  }
+
+  // ค) วันเริ่มงานอยู่หลังวันสุดท้ายของรอบ -> เงินเดือน 0 และห้ามยืนยันสลิปรอบนั้น
+  if (compareParsedDates(parsedStart, parsedCycleEnd) > 0) {
+    const startThai = formatThaiDayMonthShort(parsedStart);
+    const endThai = formatThaiDayMonthShort(parsedCycleEnd);
+    return {
+      status: 'after_cycle_end',
+      fullSalary: cleanFullSalary,
+      proratedSalary: 0,
+      paidDays: 0,
+      isProrated: false,
+      startsAfterCycleEnd: true,
+      isMissingStartDate: false,
+      isInvalidStartDate: false,
+      startDate: trimmedStartDate,
+      cycleStartDate: cycleInfo.startDate,
+      cycleEndDate: cycleInfo.endDate,
+      blockConfirmReason: `ไม่สามารถยืนยันสลิปรอบนี้ได้ เนื่องจากวันเริ่มงานของพนักงาน (${startThai}) อยู่หลังวันสุดท้ายของรอบเงินเดือน (${endThai})`,
+    };
+  }
+
+  // ข) เริ่มงานกลางรอบ (cycleStart < startDate <= cycleEnd)
+  const paidDays = countCalendarDaysInclusive(parsedStart, parsedCycleEnd);
+  const proratedSalary = round2(Math.min(cleanFullSalary, (cleanFullSalary / 30) * paidDays));
+
+  return {
+    status: 'prorated',
+    fullSalary: cleanFullSalary,
+    proratedSalary,
+    paidDays,
+    isProrated: true,
+    startsAfterCycleEnd: false,
+    isMissingStartDate: false,
+    isInvalidStartDate: false,
+    startDate: trimmedStartDate,
+    cycleStartDate: cycleInfo.startDate,
+    cycleEndDate: cycleInfo.endDate,
+    proration: {
+      fullSalary: cleanFullSalary,
+      startDate: trimmedStartDate,
+      paidDays,
+    },
+  };
+}
+
 export interface CalculatedPayrollResult {
   salary: number;
+  proration?: PayrollSalaryProration;
+  prorationInfo: SalaryProrationResult;
   hourlyRate: number;
   otLines: PayrollOTLines;
   otTotal: number;
@@ -484,9 +726,10 @@ export interface CalculatedPayrollResult {
 
 /**
  * คำนวณตัวเลขสลิปเงินเดือนทั้งหมดตามสูตร (ปัดทศนิยม 2 ตำแหน่ง):
- * - ค่าแรงต่อชั่วโมง = salary ÷ 30 ÷ 8
- * - ค่า OT แต่ละประเภท = ชั่วโมง OT ที่อนุมัติแล้ว × ค่าแรงต่อชั่วโมง × ตัวคูณของประเภทนั้น
- * - ประกันสังคม = min(salary × % ÷ 100, เพดาน) ถ้าสถานะไม่เข้าประกันสังคม = 0
+ * - เงินเดือน (salary) = คำนวณตามวันเริ่มงานจริงผ่าน calculateSalaryProration
+ * - ค่าแรงต่อชั่วโมง = เงินเดือนเต็ม ÷ 30 ÷ 8 (คิดจากเงินเดือนเต็มเสมอ)
+ * - ค่า OT แต่ละประเภท = ชั่วโมง OT ที่อนุมัติแล้ว × (เงินเดือนเต็ม ÷ 30 ÷ 8) × ตัวคูณของประเภทนั้น
+ * - ประกันสังคม = min(salary หลังคิดตามวัน × % ÷ 100, เพดาน) ถ้าสถานะไม่เข้าประกันสังคม = 0
  * - เบิกล่วงหน้า = ยอดเบิกที่อนุมัติแล้วในรอบนั้น
  * - ภาษีหัก ณ ที่จ่าย = แอดมินกรอกเอง
  * - รวมเงินได้ = salary + OT ทุกประเภท + รายการเงินได้ทั้งหมด
@@ -500,6 +743,8 @@ export function calculatePayrollSlipValues(params: {
   approvedAdvanceAmount: number;
   withholdingTax: number;
   items: PayrollSlipItem[];
+  startDate: string | undefined;
+  cycleKey: string;
 }): CalculatedPayrollResult {
   const {
     privateData,
@@ -508,10 +753,16 @@ export function calculatePayrollSlipValues(params: {
     approvedAdvanceAmount,
     withholdingTax,
     items,
+    startDate,
+    cycleKey,
   } = params;
 
-  const salary = round2(Math.max(0, Number(privateData.salary) || 0));
-  const hourlyRate = round2(salary / 30 / 8);
+  const fullSalary = round2(Math.max(0, Number(privateData.salary) || 0));
+  const prorationInfo = calculateSalaryProration(fullSalary, startDate, cycleKey);
+  const salary = prorationInfo.proratedSalary;
+
+  // ค่าแรงต่อชั่วโมงและค่า OT คิดจากเงินเดือนเต็มเหมือนเดิม
+  const hourlyRate = round2(fullSalary / 30 / 8);
 
   const multRed = round2(Math.max(0, Number(settings.otMultiplierHolidayInHours) || 0));
   const multGreen = round2(Math.max(0, Number(settings.otMultiplierHolidayAfterHours) || 0));
@@ -523,10 +774,10 @@ export function calculatePayrollSlipValues(params: {
   const hBlue = round2(otHours.workday);
   const hGray = round2(otHours.unspecified);
 
-  const amtRed = round2(hRed * (salary / 30 / 8) * multRed);
-  const amtGreen = round2(hGreen * (salary / 30 / 8) * multGreen);
-  const amtBlue = round2(hBlue * (salary / 30 / 8) * multBlue);
-  const amtGray = round2(hGray * (salary / 30 / 8) * multGray);
+  const amtRed = round2(hRed * (fullSalary / 30 / 8) * multRed);
+  const amtGreen = round2(hGreen * (fullSalary / 30 / 8) * multGreen);
+  const amtBlue = round2(hBlue * (fullSalary / 30 / 8) * multBlue);
+  const amtGray = round2(hGray * (fullSalary / 30 / 8) * multGray);
 
   const otLines: PayrollOTLines = {
     holiday_in_hours: {
@@ -553,6 +804,7 @@ export function calculatePayrollSlipValues(params: {
 
   const otTotal = round2(amtRed + amtGreen + amtBlue + amtGray);
 
+  // ประกันสังคมคิดจากเงินเดือนหลังคิดตามวัน (salary)
   const ssoAmount =
     privateData.ssoStatus === 'not_enrolled'
       ? 0
@@ -592,6 +844,10 @@ export function calculatePayrollSlipValues(params: {
 
   return {
     salary,
+    ...(prorationInfo.isProrated && prorationInfo.proration
+      ? { proration: prorationInfo.proration }
+      : {}),
+    prorationInfo,
     hourlyRate,
     otLines,
     otTotal,
@@ -681,9 +937,25 @@ export async function savePayrollSlip(params: {
     existingSlip,
   } = params;
 
+  if (status === 'confirmed' && calc.prorationInfo?.startsAfterCycleEnd) {
+    throw new Error(
+      calc.prorationInfo.blockConfirmReason ||
+        'ไม่สามารถยืนยันสลิปรอบนี้ได้ เนื่องจากวันเริ่มงานของพนักงานอยู่หลังวันสุดท้ายของรอบเงินเดือน'
+    );
+  }
+
   const docId = getPayrollSlipDocId(cycleKey, employeeId);
   const now = Date.now();
   const year = getYearFromCycleKey(cycleKey);
+
+  const prorationPayload: PayrollSalaryProration | undefined =
+    calc.prorationInfo?.isProrated && calc.proration
+      ? {
+          fullSalary: calc.proration.fullSalary,
+          startDate: calc.proration.startDate,
+          paidDays: calc.proration.paidDays,
+        }
+      : undefined;
 
   const payload: PayrollSlip = {
     id: docId,
@@ -693,6 +965,7 @@ export async function savePayrollSlip(params: {
     payDate: payDate || getDefaultPayDate(cycleKey),
     status,
     salary: calc.salary,
+    ...(prorationPayload ? { proration: prorationPayload } : {}),
     hourlyRate: calc.hourlyRate,
     otLines: calc.otLines,
     otTotal: calc.otTotal,
