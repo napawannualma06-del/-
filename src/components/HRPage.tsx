@@ -112,15 +112,15 @@ export function HRPage() {
       {/* Top Header & Tab Bar */}
       <div className="bg-white dark:bg-slate-900 p-4 sm:px-5 sm:py-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-400 shrink-0">
               <Users className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
                 ระบบพนักงาน HR
               </h1>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 lg:truncate">
                 {resolvedTab === 'employees_info'
                   ? 'จัดการข้อมูลพื้นฐานพนักงาน ข้อมูลลับ HR อายุงาน และสถานะการทดลองงาน'
                   : resolvedTab === 'shifts'
@@ -139,7 +139,7 @@ export function HRPage() {
           </div>
 
           {/* HR Navigation Tabs */}
-          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 overflow-x-auto max-w-full gap-1">
+          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200/70 dark:border-slate-700/60 overflow-x-auto no-scrollbar max-w-full gap-1 lg:shrink-0">
             {viewHRPrivate && (
               <button
                 type="button"
