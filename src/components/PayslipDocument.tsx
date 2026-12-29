@@ -1,5 +1,6 @@
 import React from 'react';
 import { PayrollSlip, PayrollSlipItem } from '../types';
+import { formatProrationLabel } from '../lib/payrollService';
 
 const TOOL_LOAD_ERROR_MESSAGE = 'โหลดเครื่องมือไม่สำเร็จ กรุณาลองใหม่';
 
@@ -742,7 +743,7 @@ export const PayslipDocument = React.forwardRef<HTMLDivElement, PayslipDocumentP
                         Salary/Wage
                       </div>
                       {slip.proration &&
-                        slip.proration.startDate &&
+                        (slip.proration.startDate || slip.proration.endDate) &&
                         typeof slip.proration.paidDays === 'number' && (
                           <div
                             style={{
@@ -752,8 +753,7 @@ export const PayslipDocument = React.forwardRef<HTMLDivElement, PayslipDocumentP
                               marginTop: '1px',
                             }}
                           >
-                            เริ่มงาน {formatDateThaiBuddhist(slip.proration.startDate)} นับ{' '}
-                            {slip.proration.paidDays} วัน
+                            {formatProrationLabel(slip.proration, formatDateThaiBuddhist)}
                           </div>
                         )}
                     </div>

@@ -62,7 +62,9 @@ import {
   fetchHRProfiles,
   getDefaultHRPrivateData,
   getDefaultHRProfile,
+  getLocalTodayYMD,
   getProbationBadgeInfo,
+  isResignedBefore,
   lockHrAdminEmailSession,
   maskEmailForDisplay,
   maskSensitiveNumber,
@@ -76,9 +78,17 @@ import {
   syncProfileStatusMaskedSummaryByAdmin,
   unlinkEmployeeLoginLink,
 } from '../lib/hrService';
-import { fetchPayrollSettings } from '../lib/payrollService';
+import { fetchPayrollSettings, formatStartDateThaiDayMonth } from '../lib/payrollService';
 import { getOTCycleFromDate, getOTCycleInfo } from '../lib/otUtils';
 import { AnimalAvatar } from './AnimalAvatar';
+
+function formatThaiDateShortWithYear(dateStr?: string | null): string {
+  const trimmed = (dateStr || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!m) return trimmed || '-';
+  const beYear = Number(m[1]) + 543;
+  return `${formatStartDateThaiDayMonth(trimmed)} ${beYear}`;
+}
 
 export function AdminHRDashboard() {
   const { user, registeredUsers } = useStore();
@@ -108,6 +118,7 @@ export function AdminHRDashboard() {
   const [probationFilter, setProbationFilter] = useState<
     'all' | 'probation' | 'near_or_due' | 'passed'
   >('all');
+  const [showResignedOnly, setShowResignedOnly] = useState<boolean>(false);
 
   // Modals
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
@@ -334,30 +345,44 @@ export function AdminHRDashboard() {
       .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [registeredUsers]);
 
-  // Employees shown in HR table (exclude those marked notEmployee)
+  const todayYMD = getLocalTodayYMD();
+
+  // Employees shown in HR table (exclude those marked notEmployee and those resigned before today)
   const visibleEmployees = useMemo(() => {
-    return allActiveUsers.filter((u) => !profiles[u.uid]?.notEmployee);
-  }, [allActiveUsers, profiles]);
+    return allActiveUsers.filter(
+      (u) => !profiles[u.uid]?.notEmployee && !isResignedBefore(profiles[u.uid], todayYMD)
+    );
+  }, [allActiveUsers, profiles, todayYMD]);
+
+  // Resigned employees (lastWorkingDate < today)
+  const resignedEmployees = useMemo(() => {
+    return allActiveUsers.filter(
+      (u) => !profiles[u.uid]?.notEmployee && isResignedBefore(profiles[u.uid], todayYMD)
+    );
+  }, [allActiveUsers, profiles, todayYMD]);
 
   // Filtered employees by search and status filter
   const filteredEmployees = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return visibleEmployees.filter((emp) => {
+    const sourceList = showResignedOnly ? resignedEmployees : visibleEmployees;
+    return sourceList.filter((emp) => {
       const p = profiles[emp.uid] || getDefaultHRProfile(emp.name);
       const badge = getProbationBadgeInfo(p);
 
-      if (probationFilter === 'probation' && p.probationStatus === 'passed') {
-        return false;
-      }
-      if (
-        probationFilter === 'near_or_due' &&
-        badge.key !== 'near' &&
-        badge.key !== 'completed_pending'
-      ) {
-        return false;
-      }
-      if (probationFilter === 'passed' && p.probationStatus !== 'passed') {
-        return false;
+      if (!showResignedOnly) {
+        if (probationFilter === 'probation' && p.probationStatus === 'passed') {
+          return false;
+        }
+        if (
+          probationFilter === 'near_or_due' &&
+          badge.key !== 'near' &&
+          badge.key !== 'completed_pending'
+        ) {
+          return false;
+        }
+        if (probationFilter === 'passed' && p.probationStatus !== 'passed') {
+          return false;
+        }
       }
 
       if (!q) return true;
@@ -370,7 +395,14 @@ export function AdminHRDashboard() {
         (p.employeeCode || '').toLowerCase().includes(q)
       );
     });
-  }, [visibleEmployees, profiles, searchQuery, probationFilter]);
+  }, [
+    visibleEmployees,
+    resignedEmployees,
+    showResignedOnly,
+    profiles,
+    searchQuery,
+    probationFilter,
+  ]);
 
   // Quick stats
   const summaryStats = useMemo(() => {
@@ -756,10 +788,13 @@ export function AdminHRDashboard() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           <button
             type="button"
-            onClick={() => setProbationFilter('all')}
+            onClick={() => {
+              setShowResignedOnly(false);
+              setProbationFilter('all');
+            }}
             className={clsx(
               'p-3 rounded-xl border text-left transition cursor-pointer',
-              probationFilter === 'all'
+              !showResignedOnly && probationFilter === 'all'
                 ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/40 ring-2 ring-indigo-500/20'
                 : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 hover:border-slate-300'
             )}
@@ -775,12 +810,13 @@ export function AdminHRDashboard() {
 
           <button
             type="button"
-            onClick={() =>
-              setProbationFilter(probationFilter === 'probation' ? 'all' : 'probation')
-            }
+            onClick={() => {
+              setShowResignedOnly(false);
+              setProbationFilter(probationFilter === 'probation' ? 'all' : 'probation');
+            }}
             className={clsx(
               'p-3 rounded-xl border text-left transition cursor-pointer',
-              probationFilter === 'probation'
+              !showResignedOnly && probationFilter === 'probation'
                 ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/50 ring-2 ring-sky-500/20'
                 : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 hover:border-slate-300'
             )}
@@ -796,12 +832,13 @@ export function AdminHRDashboard() {
 
           <button
             type="button"
-            onClick={() =>
-              setProbationFilter(probationFilter === 'near_or_due' ? 'all' : 'near_or_due')
-            }
+            onClick={() => {
+              setShowResignedOnly(false);
+              setProbationFilter(probationFilter === 'near_or_due' ? 'all' : 'near_or_due');
+            }}
             className={clsx(
               'p-3 rounded-xl border text-left transition cursor-pointer',
-              probationFilter === 'near_or_due'
+              !showResignedOnly && probationFilter === 'near_or_due'
                 ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/50 ring-2 ring-amber-500/20'
                 : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 hover:border-slate-300'
             )}
@@ -817,10 +854,13 @@ export function AdminHRDashboard() {
 
           <button
             type="button"
-            onClick={() => setProbationFilter(probationFilter === 'passed' ? 'all' : 'passed')}
+            onClick={() => {
+              setShowResignedOnly(false);
+              setProbationFilter(probationFilter === 'passed' ? 'all' : 'passed');
+            }}
             className={clsx(
               'p-3 rounded-xl border text-left transition cursor-pointer',
-              probationFilter === 'passed'
+              !showResignedOnly && probationFilter === 'passed'
                 ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/50 ring-2 ring-emerald-500/20'
                 : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 hover:border-slate-300'
             )}
@@ -835,7 +875,7 @@ export function AdminHRDashboard() {
           </button>
         </div>
 
-        {/* Search Input */}
+        {/* Search Input + Resigned Toggle */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -856,6 +896,21 @@ export function AdminHRDashboard() {
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowResignedOnly((v) => !v)}
+            className={clsx(
+              'px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap',
+              showResignedOnly
+                ? 'bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-800 dark:border-slate-100 shadow-xs'
+                : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+            )}
+            title="สลับดูรายชื่อพนักงานที่ลาออกแล้ว"
+          >
+            <UserMinus className="w-3.5 h-3.5 shrink-0" />
+            <span>ลาออกแล้ว ({resignedEmployees.length})</span>
+          </button>
         </div>
 
         {/* Load Error Banner */}
@@ -1199,6 +1254,17 @@ export function AdminHRDashboard() {
                                   {p.employeeCode.trim()}
                                 </span>
                               )}
+                              {p.lastWorkingDate && p.lastWorkingDate.trim() && (
+                                isResignedBefore(p, todayYMD) ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-bold whitespace-nowrap">
+                                    ลาออกแล้ว · วันสุดท้าย {formatThaiDateShortWithYear(p.lastWorkingDate)}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-[10px] font-bold whitespace-nowrap">
+                                    จะลาออก · วันสุดท้าย {formatThaiDateShortWithYear(p.lastWorkingDate)}
+                                  </span>
+                                )
+                              )}
                             </div>
                             <div className="text-[10px] text-slate-400 truncate">
                               บัญชี: {emp.name} {emp.username ? `(@${emp.username})` : ''}
@@ -1289,6 +1355,7 @@ export function AdminHRDashboard() {
           readOnly={!editHRPrivate}
           isHrUnlocked={isHrUnlocked}
           hrUnlockedEmail={hrUnlockedEmail}
+          linkedGmailEmail={linkedGmailsMap[editingEmployee.uid] || ''}
           onRequestUnlock={handleRequestUnlockHr}
           onLockHr={() => handleLockHrPrivate(false)}
           onClose={() => setEditingEmployeeId(null)}
@@ -1488,6 +1555,7 @@ function EmployeeHRProfileModal({
   readOnly = false,
   isHrUnlocked,
   hrUnlockedEmail,
+  linkedGmailEmail = '',
   onRequestUnlock,
   onLockHr,
   onClose,
@@ -1502,6 +1570,7 @@ function EmployeeHRProfileModal({
   readOnly?: boolean;
   isHrUnlocked: boolean;
   hrUnlockedEmail: string | null;
+  linkedGmailEmail?: string;
   onRequestUnlock: () => void;
   onLockHr: () => void;
   onClose: () => void;
@@ -1514,6 +1583,8 @@ function EmployeeHRProfileModal({
   const [employeeCode, setEmployeeCode] = useState(initialProfile.employeeCode || '');
   const [codeDuplicateError, setCodeDuplicateError] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(initialProfile.startDate || '');
+  const [lastWorkingDate, setLastWorkingDate] = useState(initialProfile.lastWorkingDate || '');
+  const [resignDateError, setResignDateError] = useState<string | null>(null);
   const [probationDays, setProbationDays] = useState<number>(
     initialProfile.probationDays ?? DEFAULT_PROBATION_DAYS
   );
@@ -1748,6 +1819,11 @@ function EmployeeHRProfileModal({
     };
   }, [employee.uid, currentCycle.cycleKey, prevCycle.cycleKey]);
 
+  const cleanLastWorkingDate = lastWorkingDate.trim();
+  const hasInvalidResignOrder = Boolean(
+    cleanLastWorkingDate && startDate.trim() && cleanLastWorkingDate < startDate.trim()
+  );
+
   const previewProfile: HRProfile = {
     fullName: fullName.trim() || employee.name,
     nickname: nickname.trim(),
@@ -1758,7 +1834,17 @@ function EmployeeHRProfileModal({
     probationStatus,
     notEmployee: Boolean(initialProfile.notEmployee),
     employeeCode: employeeCode.trim(),
+    ...(cleanLastWorkingDate ? { lastWorkingDate: cleanLastWorkingDate } : {}),
   };
+
+  const modalTodayYMD = getLocalTodayYMD();
+  const isResignDatePassed = isResignedBefore({ lastWorkingDate: cleanLastWorkingDate }, modalTodayYMD);
+  const effectiveLinkedGmail = isHrUnlocked
+    ? loadingPrivate
+      ? linkedGmailEmail
+      : loginLink?.email || ''
+    : linkedGmailEmail;
+  const shouldWarnUnlinkGmail = Boolean(isResignDatePassed && effectiveLinkedGmail.trim());
 
   const badge = getProbationBadgeInfo(previewProfile);
   const tenureText = calculateTenureText(startDate);
@@ -1773,11 +1859,19 @@ function EmployeeHRProfileModal({
   }, [privateData.salary, privateData.ssoRatePercent, privateData.ssoCapAmount]);
 
   const isSaveBlocked =
-    disabledSave || (isHrUnlocked && (loadingPrivate || Boolean(privateLoadError)));
+    disabledSave ||
+    hasInvalidResignOrder ||
+    (isHrUnlocked && (loadingPrivate || Boolean(privateLoadError)));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaveBlocked) return;
+    if (disabledSave || (isHrUnlocked && (loadingPrivate || Boolean(privateLoadError)))) return;
+
+    if (hasInvalidResignOrder) {
+      setResignDateError('วันทำงานวันสุดท้ายต้องไม่น้อยกว่าวันเริ่มงาน');
+      return;
+    }
+    setResignDateError(null);
 
     const cleanCode = employeeCode.trim();
     if (cleanCode) {
@@ -1988,6 +2082,67 @@ function EmployeeHRProfileModal({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Resignation / Last Working Date Section */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <UserMinus className="w-3.5 h-3.5 text-rose-500" />
+                ลาออก
+              </span>
+              {!readOnly && lastWorkingDate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLastWorkingDate('');
+                    setResignDateError(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-[11px] font-bold transition cursor-pointer"
+                >
+                  ล้างวันลาออก
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  วันทำงานวันสุดท้าย
+                </label>
+                <input
+                  type="date"
+                  disabled={readOnly}
+                  value={lastWorkingDate}
+                  onChange={(e) => {
+                    setLastWorkingDate(e.target.value);
+                    setResignDateError(null);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs disabled:opacity-60"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed sm:pt-4">
+                ระบบจะคิดเงินเดือนถึงวันนี้ และปิดการเข้าเว็บตั้งแต่วันถัดไป
+              </p>
+            </div>
+
+            {(hasInvalidResignOrder || resignDateError) && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>
+                  {resignDateError || 'วันทำงานวันสุดท้ายต้องไม่น้อยกว่าวันเริ่มงาน'}
+                </span>
+              </div>
+            )}
+
+            {shouldWarnUnlinkGmail && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  บันทึกแล้วควรกดยกเลิกผูก Gmail ด้านล่างด้วย เพื่อปิดการเข้าถึงข้อมูลถาวร
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Read-only Approved Advance Requests Summary (Current & Previous Cycle) */}

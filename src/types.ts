@@ -318,6 +318,7 @@ export interface HRProfile {
   probationStatus: HRProbationStatus; // 'probation' | 'passed'
   notEmployee: boolean;
   employeeCode?: string; // รหัสพนักงาน เช่น TDE-001
+  lastWorkingDate?: string; // วันทำงานวันสุดท้าย YYYY-MM-DD ว่าง = ยังทำงานอยู่
 }
 
 export interface HRProfilesDoc {
@@ -567,6 +568,7 @@ export interface PayrollSalaryProration {
   fullSalary: number;
   startDate: string;
   paidDays: number;
+  endDate?: string; // วันทำงานวันสุดท้าย กรณีลาออกกลางรอบ (startDate เป็น '' ได้ ถ้าไม่ได้เข้างานกลางรอบ)
 }
 
 export interface PayrollSlip {

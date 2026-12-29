@@ -61,6 +61,30 @@ export function getDefaultHRProfile(fallbackName = ''): HRProfile {
   };
 }
 
+/**
+ * คืนวันที่ปัจจุบันตามเวลาท้องถิ่นในรูปแบบ YYYY-MM-DD (ห้ามใช้ toISOString เพื่อกันเขตเวลาเพี้ยน)
+ */
+export function getLocalTodayYMD(nowDate: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${nowDate.getFullYear()}-${pad(nowDate.getMonth() + 1)}-${pad(nowDate.getDate())}`;
+}
+
+/**
+ * ตรวจสอบว่าพนักงานลาออกก่อนวันที่ dateStr (YYYY-MM-DD) หรือไม่
+ * - คืนค่า true เมื่อ lastWorkingDate มีรูปแบบ YYYY-MM-DD และ lastWorkingDate < dateStr
+ * - ถ้าไม่มี lastWorkingDate หรือรูปแบบไม่ถูกต้อง หรือ lastWorkingDate >= dateStr คืนค่า false
+ */
+export function isResignedBefore(
+  profile: Partial<HRProfile> | null | undefined,
+  dateStr: string
+): boolean {
+  const last = (profile?.lastWorkingDate || '').trim();
+  const target = (dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(last)) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(target)) return false;
+  return last < target;
+}
+
 export interface EmployeeCodeAssignmentPreviewItem {
   uid: string;
   name: string;
@@ -244,10 +268,22 @@ export async function saveHRProfiles(
   profiles: Record<string, HRProfile>,
   updatedBy: string
 ): Promise<void> {
+  const cleanProfiles: Record<string, HRProfile> = {};
+  Object.entries(profiles).forEach(([uid, prof]) => {
+    if (!prof || typeof prof !== 'object') return;
+    const entry: Record<string, any> = {};
+    Object.entries(prof).forEach(([k, v]) => {
+      if (v === undefined) return;
+      if (k === 'lastWorkingDate' && (typeof v !== 'string' || !v.trim())) return;
+      entry[k] = k === 'lastWorkingDate' && typeof v === 'string' ? v.trim() : v;
+    });
+    cleanProfiles[uid] = entry as HRProfile;
+  });
+
   await setDoc(
     doc(db, 'system_settings', 'hr_profiles'),
     {
-      profiles,
+      profiles: cleanProfiles,
       linkedGmails: deleteField(),
       updatedAt: Date.now(),
       updatedBy,

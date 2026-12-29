@@ -36,8 +36,10 @@ import {
   fetchHRProfiles,
   fetchPendingAccessRequests,
   fetchRoleAuditLogs,
+  getLocalTodayYMD,
   HR_PRIVATE_IDLE_TIMEOUT_MS,
   isHrAdminEmail,
+  isResignedBefore,
   lockHrAdminEmailSession,
   maskEmailForDisplay,
   PRIMARY_ADMIN_USER_ID,
@@ -544,10 +546,12 @@ export function RoleManagementPage() {
 
   // รายชื่อพนักงานเดิมที่ยังไม่ได้ผูก Gmail (สำหรับตัวเลือก ข. ผูกกับพนักงานเดิม)
   const unlinkedEmployees = useMemo(() => {
+    const todayYMD = getLocalTodayYMD();
     return (registeredUsers || [])
       .filter((u) => {
         if (u.accountStatus === 'rejected') return false;
         if (hrProfilesMap[u.uid]?.notEmployee) return false;
+        if (isResignedBefore(hrProfilesMap[u.uid], todayYMD)) return false;
         const hasLinkedGmail = Boolean(
           employeeLinksMap[u.uid] && employeeLinksMap[u.uid].trim()
         );
@@ -568,8 +572,9 @@ export function RoleManagementPage() {
       .sort((a, b) => a.label.localeCompare(b.label, 'th'));
   }, [registeredUsers, hrProfilesMap, employeeLinksMap]);
 
-  // ความพร้อมก่อนปิด PIN: พนักงานที่อนุมัติแล้วแต่ยังไม่ได้ผูก Gmail (ยกเว้นบัญชีหลัก Game และบัญชีสิทธิ์อย่างเดียว / ไม่ใช่พนักงาน)
+  // ความพร้อมก่อนปิด PIN: พนักงานที่อนุมัติแล้วแต่ยังไม่ได้ผูก Gmail (ยกเว้นบัญชีหลัก Game และบัญชีสิทธิ์อย่างเดียว / ไม่ใช่พนักงาน / ลาออกแล้ว)
   const pinReadinessUnlinkedEmployees = useMemo(() => {
+    const todayYMD = getLocalTodayYMD();
     return (registeredUsers || [])
       .filter((u) => {
         if (u.accountStatus === 'pending' || u.accountStatus === 'rejected') return false;
@@ -577,6 +582,7 @@ export function RoleManagementPage() {
         if ((u.username || '').trim().toLowerCase() === 'gametpl') return false;
         if (u.isRoleOnlyUser) return false;
         if (hrProfilesMap[u.uid]?.notEmployee) return false;
+        if (isResignedBefore(hrProfilesMap[u.uid], todayYMD)) return false;
         const hasLinkedGmail = Boolean(
           employeeLinksMap[u.uid] && employeeLinksMap[u.uid].trim()
         );

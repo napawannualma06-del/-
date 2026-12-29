@@ -24,10 +24,13 @@ import {
   PRIMARY_ADMIN_USER_ID,
   createPendingAccessRequest,
   fetchAccessRequestByEmail,
+  fetchHRProfiles,
   fetchUserRoleByEmail,
   findEmployeeIdByGoogleEmail,
+  getLocalTodayYMD,
   isHrAdminAuthUser,
   isHrAdminEmail,
+  isResignedBefore,
   signInEmployeeWithGoogle,
   signInHrAdminEmail,
   signOutEmployeeGoogleSession,
@@ -363,6 +366,7 @@ let midnightResetTimer: ReturnType<typeof setTimeout> | null = null;
 let midnightVisibilityHandler: (() => void) | null = null;
 let currentTodayStartMs = 0;
 let listenersActive = false;
+let resignationCheckedThisSession = false;
 
 // In-memory maps for merging activeCases + todayCases without duplicates
 const activeCasesMap = new Map<string, Case>();
@@ -544,11 +548,42 @@ export const useStore = create<AppState>((set, get) => {
       }
       listenersActive = false;
       initialActiveCasesLoaded = false;
+      resignationCheckedThisSession = false;
     },
 
     startRealtimeListeners: () => {
       if (listenersActive) return;
       listenersActive = true;
+
+      if (!resignationCheckedThisSession) {
+        resignationCheckedThisSession = true;
+        const currentUser = get().user;
+        const isPrimaryAdmin =
+          !currentUser ||
+          currentUser.uid === PRIMARY_ADMIN_USER_ID ||
+          isHrAdminEmail(currentUser.email) ||
+          (currentUser.username || '').trim().toLowerCase() === 'gametpl';
+        if (
+          currentUser &&
+          !isPrimaryAdmin &&
+          currentUser.uid &&
+          !currentUser.uid.startsWith('role_')
+        ) {
+          void fetchHRProfiles()
+            .then((hrDoc) => {
+              const latestUser = get().user;
+              if (!latestUser || latestUser.uid !== currentUser.uid) return;
+              if (isResignedBefore(hrDoc.profiles[currentUser.uid], getLocalTodayYMD())) {
+                void get().logout(
+                  'บัญชีนี้พ้นสภาพพนักงานแล้ว หากต้องการเอกสารกรุณาติดต่อ HR'
+                );
+              }
+            })
+            .catch((err) => {
+              console.warn('Could not verify resignation status on session start:', err);
+            });
+        }
+      }
 
       // 1. Single 'users' listener across the entire application
       if (!usersCollectionUnsubscribe) {
@@ -1304,6 +1339,24 @@ export const useStore = create<AppState>((set, get) => {
               };
             }
 
+            if (
+              employeeId !== PRIMARY_ADMIN_USER_ID &&
+              String(foundData.username || '').trim().toLowerCase() !== 'gametpl'
+            ) {
+              try {
+                const hrDoc = await fetchHRProfiles();
+                if (isResignedBefore(hrDoc.profiles[employeeId], getLocalTodayYMD())) {
+                  await signOutEmployeeGoogleSession();
+                  return {
+                    success: false,
+                    message: 'บัญชีนี้พ้นสภาพพนักงานแล้ว หากต้องการเอกสารกรุณาติดต่อ HR',
+                  };
+                }
+              } catch (hrErr) {
+                console.warn('Could not verify resignation status during Google login:', hrErr);
+              }
+            }
+
             const now = Date.now();
             const cleanUsername = String(foundData.username || '').trim().toLowerCase();
             const assignedEmoji =
@@ -1367,6 +1420,24 @@ export const useStore = create<AppState>((set, get) => {
             roleDoc.role === 'super' ||
             roleDoc.role === 'supervisor')
         ) {
+          if (
+            roleDoc.employeeId &&
+            roleDoc.employeeId !== PRIMARY_ADMIN_USER_ID
+          ) {
+            try {
+              const hrDoc = await fetchHRProfiles();
+              if (isResignedBefore(hrDoc.profiles[roleDoc.employeeId], getLocalTodayYMD())) {
+                await signOutEmployeeGoogleSession();
+                return {
+                  success: false,
+                  message: 'บัญชีนี้พ้นสภาพพนักงานแล้ว หากต้องการเอกสารกรุณาติดต่อ HR',
+                };
+              }
+            } catch (hrErr) {
+              console.warn('Could not verify resignation status for role user:', hrErr);
+            }
+          }
+
           const now = Date.now();
           const displayName = (
             roleDoc.displayName ||
