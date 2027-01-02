@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { onAuthStateChanged, User as FirebaseAuthUser } from 'firebase/auth';
 import { auth } from './firebase';
 import {
+  fetchUserPermissionByEmail,
   fetchUserRoleByEmail,
   isEmployeeGoogleAuthUser,
   isHrAdminAuthUser,
@@ -18,6 +19,7 @@ export interface LiveAuthRoleState {
   isGoogleAuthActive: boolean;
   authEmail: string;
   liveGoogleRole: SystemRole;
+  extraApproveAdvance: boolean;
 }
 
 let currentState: LiveAuthRoleState = {
@@ -27,6 +29,7 @@ let currentState: LiveAuthRoleState = {
   isGoogleAuthActive: isEmployeeGoogleAuthUser(auth.currentUser),
   authEmail: (auth.currentUser?.email || '').trim().toLowerCase(),
   liveGoogleRole: 'employee',
+  extraApproveAdvance: false,
 };
 
 const listeners = new Set<(state: LiveAuthRoleState) => void>();
@@ -62,10 +65,14 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
         isGoogleAuthActive: true,
         authEmail: email,
         liveGoogleRole: 'super',
+        extraApproveAdvance: false,
       };
     } else {
       try {
-        const roleDoc = await fetchUserRoleByEmail(email);
+        const [roleDoc, permDoc] = await Promise.all([
+          fetchUserRoleByEmail(email),
+          fetchUserPermissionByEmail(email).catch(() => null),
+        ]);
         if (seq !== fetchSeq) return;
         currentState = {
           loading: false,
@@ -74,6 +81,7 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
           isGoogleAuthActive: true,
           authEmail: email,
           liveGoogleRole: roleDoc?.role || 'employee',
+          extraApproveAdvance: Boolean(permDoc?.approveAdvance),
         };
       } catch {
         if (seq !== fetchSeq) return;
@@ -84,6 +92,7 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
           isGoogleAuthActive: true,
           authEmail: email,
           liveGoogleRole: 'employee',
+          extraApproveAdvance: false,
         };
       }
     }
@@ -96,6 +105,7 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
       isGoogleAuthActive: false,
       authEmail: email,
       liveGoogleRole: 'employee',
+      extraApproveAdvance: false,
     };
   }
   notifyListeners();
@@ -319,7 +329,14 @@ export function computePermissions(
   authState: LiveAuthRoleState
 ): PermissionsResult {
   const isLegacyAdmin = isUserAdmin(user);
-  const { isHrAdminUnlocked, isGoogleAuthActive, authEmail, liveGoogleRole, loading } = authState;
+  const {
+    isHrAdminUnlocked,
+    isGoogleAuthActive,
+    authEmail,
+    liveGoogleRole,
+    extraApproveAdvance,
+    loading,
+  } = authState;
 
   const userStoreEmail = (user?.email || '').trim().toLowerCase();
   const isMatchingGoogleUser = Boolean(
@@ -372,9 +389,10 @@ export function computePermissions(
   const viewShiftsAdmin = can(PERMISSION_RULES.viewShiftsAdmin.roles);
   const manageShifts = can(PERMISSION_RULES.manageShifts.roles);
 
-  // 4. approveAdvance + แนบสลิปโอน: hr, super; executive ดูอย่างเดียว
-  const viewAdvanceAdmin = can(PERMISSION_RULES.viewAdvanceAdmin.roles);
-  const approveAdvance = can(PERMISSION_RULES.approveAdvance.roles);
+  // 4. approveAdvance + แนบสลิปโอน: hr, super หรือสิทธิ์พิเศษรายคน (approveAdvance); executive ดูอย่างเดียว
+  const hasExtraAdvance = isMatchingGoogleUser && Boolean(extraApproveAdvance);
+  const viewAdvanceAdmin = can(PERMISSION_RULES.viewAdvanceAdmin.roles) || hasExtraAdvance;
+  const approveAdvance = can(PERMISSION_RULES.approveAdvance.roles) || hasExtraAdvance;
 
   // 4.5 ลางาน: supervisor, hr, super อนุมัติ/ยกเลิกได้; executive ดูอย่างเดียว
   const viewAllLeave = can(PERMISSION_RULES.viewAllLeave.roles);

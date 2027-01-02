@@ -661,3 +661,11 @@ export interface RoleAuditDoc {
   byEmail: string;
   at: number;
 }
+
+export interface UserPermissionDoc {
+  email: string; // docId = email ตัวพิมพ์เล็ก
+  approveAdvance: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+

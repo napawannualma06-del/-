@@ -93,12 +93,19 @@ service cloud.firestore {
       return isHrAdmin() || hasRole(['supervisor', 'hr', 'executive', 'super']);
     }
 
+    function hasExtraAdvance() {
+      return isGoogleUser()
+        && isStaff()
+        && exists(/databases/$(database)/documents/user_permissions/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/user_permissions/$(request.auth.token.email.lower())).data.approveAdvance == true;
+    }
+
     function canApproveAdvance() {
-      return isHrAdmin() || hasRole(['hr', 'super']);
+      return isHrAdmin() || hasRole(['hr', 'super']) || hasExtraAdvance();
     }
 
     function canViewAllAdvance() {
-      return isHrAdmin() || hasRole(['hr', 'executive', 'super']);
+      return isHrAdmin() || hasRole(['hr', 'executive', 'super']) || hasExtraAdvance();
     }
 
     function canViewAllLeave() {
@@ -579,6 +586,30 @@ service cloud.firestore {
     match /user_roles/{email} {
       allow read: if isSuperAdmin() || (request.auth != null && 'email' in request.auth.token && request.auth.token.email.lower() == email);
       allow write: if isSuperAdmin();
+    }
+
+    match /user_permissions/{email} {
+      allow read: if isSuperAdmin() || (
+        request.auth != null
+        && 'email' in request.auth.token
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() == email
+      );
+      allow create, update: if isHrAdmin()
+        && email is string
+        && email.size() > 0
+        && email.size() <= 150
+        && hasOnlyAllowedFields(['email', 'approveAdvance', 'updatedAt', 'updatedBy'])
+        && request.resource.data.keys().hasAll(['email', 'approveAdvance', 'updatedAt', 'updatedBy'])
+        && request.resource.data.email is string
+        && request.resource.data.email == email
+        && request.resource.data.approveAdvance is bool
+        && request.resource.data.updatedAt is number
+        && request.resource.data.updatedBy is string
+        && request.resource.data.updatedBy.size() > 0
+        && request.resource.data.updatedBy.size() <= 150;
+      allow delete: if isHrAdmin();
     }
 
     match /access_requests/{email} {

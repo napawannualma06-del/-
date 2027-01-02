@@ -32,6 +32,7 @@ import {
   approveAccessRequestBatch,
   countTotalSuperAdmins,
   fetchAllEmployeeLoginLinks,
+  fetchAllUserPermissions,
   fetchAllUserRoles,
   fetchHRProfiles,
   fetchPendingAccessRequests,
@@ -53,6 +54,7 @@ import {
   reverifyGoogleSessionForUnlock,
   revokeUserRoleWithAudit,
   saveUserRoleWithAudit,
+  setAdvancePermissionWithAudit,
   signInHrAdminEmail,
   SYSTEM_ROLE_LABELS,
   VALID_SYSTEM_ROLES,
@@ -70,6 +72,7 @@ import {
   HRProfile,
   RoleAuditDoc,
   SystemRole,
+  UserPermissionDoc,
   UserRoleDoc,
 } from '../types';
 
@@ -89,11 +92,23 @@ export function formatRoleLabel(role: string): string {
   if (role in SYSTEM_ROLE_LABELS) {
     return SYSTEM_ROLE_LABELS[role as SystemRole];
   }
+  if (role === 'advance_on') return 'เปิดอนุมัติแอดวานซ์';
+  if (role === 'advance_off') return 'ปิดอนุมัติแอดวานซ์';
   if (role === 'pending_request') return 'คำขอสิทธิ์ใหม่';
   if (role === 'rejected') return 'ปฏิเสธคำขอ';
   if (role === 'revoked') return 'ถอนสิทธิ์';
   if (role === 'none') return 'ยังไม่มีสิทธิ์';
   return role || '-';
+}
+
+function getAuditBadgeStyle(role: string): string {
+  if (role === 'advance_on') {
+    return 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+  }
+  if (role === 'advance_off') {
+    return 'bg-zinc-100 text-zinc-700 border-zinc-300 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700';
+  }
+  return getRoleBadgeStyle(role);
 }
 
 /**
@@ -174,6 +189,10 @@ export function RoleManagementPage() {
     liveRole === 'super' &&
     (isHrAdminUnlocked || !isGoogleRoleManuallyLocked);
 
+  const currentActorEmail = (auth.currentUser?.email || authEmail || '').trim().toLowerCase();
+  const canToggleAdvancePermission =
+    isFirebaseSuperVerified && isHrAdminEmail(currentActorEmail);
+
   const googleLoginEmail =
     user?.authMethod === 'google' && user?.email ? user.email.trim().toLowerCase() : null;
 
@@ -191,6 +210,7 @@ export function RoleManagementPage() {
   const [unlockErrorMsg, setUnlockErrorMsg] = useState<string | null>(null);
 
   const [userRolesMap, setUserRolesMap] = useState<Record<string, UserRoleDoc>>({});
+  const [userPermissionsMap, setUserPermissionsMap] = useState<Record<string, UserPermissionDoc>>({});
   const [employeeLinksMap, setEmployeeLinksMap] = useState<Record<string, string>>({});
   const [hrProfilesMap, setHrProfilesMap] = useState<Record<string, HRProfile>>({});
   const [pendingRequests, setPendingRequests] = useState<AccessRequestDoc[]>([]);
@@ -205,6 +225,12 @@ export function RoleManagementPage() {
   const [requestRoles, setRequestRoles] = useState<Record<string, SystemRole>>({});
   // Saving indicator per email
   const [savingEmail, setSavingEmail] = useState<string | null>(null);
+  const [savingAdvanceEmail, setSavingAdvanceEmail] = useState<string | null>(null);
+  const [pendingAdvanceToggle, setPendingAdvanceToggle] = useState<{
+    email: string;
+    displayName: string;
+    nextEnabled: boolean;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // Login index repair & duplicate conflict resolution state (super admin only)
@@ -226,8 +252,9 @@ export function RoleManagementPage() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [rolesRes, pendingRes, auditRes, hrDocRes, linksRes] = await Promise.all([
+      const [rolesRes, permissionsRes, pendingRes, auditRes, hrDocRes, linksRes] = await Promise.all([
         fetchAllUserRoles(),
+        fetchAllUserPermissions().catch(() => ({} as Record<string, UserPermissionDoc>)),
         fetchPendingAccessRequests(),
         fetchRoleAuditLogs(),
         fetchHRProfiles().catch(() => ({ profiles: {} })),
@@ -235,6 +262,7 @@ export function RoleManagementPage() {
       ]);
 
       setUserRolesMap(rolesRes);
+      setUserPermissionsMap(permissionsRes);
       setPendingRequests(pendingRes);
       setAuditLogs(auditRes);
       setHrProfilesMap(hrDocRes.profiles || {});
@@ -282,6 +310,8 @@ export function RoleManagementPage() {
     await lockHrAdminEmailSession();
     setIsGoogleRoleManuallyLocked(true);
     setUserRolesMap({});
+    setUserPermissionsMap({});
+    setPendingAdvanceToggle(null);
     setPendingRequests([]);
     setAuditLogs([]);
     setEmployeeLinksMap({});
@@ -541,6 +571,38 @@ export function RoleManagementPage() {
       setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการถอนสิทธิ์');
     } finally {
       setSavingEmail(null);
+    }
+  };
+
+  const handleConfirmAdvancePermission = async () => {
+    if (!pendingAdvanceToggle) return;
+    if (!canToggleAdvancePermission) {
+      setErrorMsg('เฉพาะแอดมินหลักเท่านั้นที่สามารถตั้งค่าสิทธิ์อนุมัติแอดวานซ์ได้');
+      setPendingAdvanceToggle(null);
+      return;
+    }
+
+    const { email, displayName, nextEnabled } = pendingAdvanceToggle;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setSavingAdvanceEmail(email);
+    try {
+      await setAdvancePermissionWithAudit({
+        targetEmail: email,
+        enabled: nextEnabled,
+      });
+      setSuccessMsg(
+        `${nextEnabled ? 'เปิด' : 'ปิด'}สิทธิ์ "อนุมัติแอดวานซ์" ให้ ${displayName} (${maskEmailForDisplay(
+          email
+        )}) เรียบร้อยแล้ว`
+      );
+      setPendingAdvanceToggle(null);
+      await loadAllData();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการตั้งค่าสิทธิ์อนุมัติแอดวานซ์');
+      setPendingAdvanceToggle(null);
+    } finally {
+      setSavingAdvanceEmail(null);
     }
   };
 
@@ -1740,6 +1802,7 @@ export function RoleManagementPage() {
                     <th className="py-3 px-3 whitespace-nowrap">ประเภทบัญชี</th>
                     <th className="py-3 px-3 whitespace-nowrap">สิทธิ์ปัจจุบัน</th>
                     <th className="py-3 px-3 whitespace-nowrap">เลือกสิทธิ์</th>
+                    <th className="py-3 px-3 whitespace-nowrap text-center">อนุมัติแอดวานซ์</th>
                     <th className="md:sticky md:right-0 md:z-10 bg-zinc-50 dark:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                       การจัดการ
                     </th>
@@ -1748,13 +1811,13 @@ export function RoleManagementPage() {
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
                   {loading ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-zinc-500 text-xs">
+                      <td colSpan={7} className="py-10 text-center text-zinc-500 text-xs">
                         กำลังโหลดข้อมูลสิทธิ์ผู้ใช้งาน...
                       </td>
                     </tr>
                   ) : filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-10 text-center text-zinc-500 text-xs">
+                      <td colSpan={7} className="py-10 text-center text-zinc-500 text-xs">
                         ไม่พบรายชื่อผู้ใช้งานที่ผูก Gmail หรือมีสิทธิ์ในระบบ
                       </td>
                     </tr>
@@ -1839,6 +1902,75 @@ export function RoleManagementPage() {
                               <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">
                                 ต้องมีแอดมินสูงสุดอย่างน้อย 2 คน
                               </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            {row.currentRole === 'hr' || row.currentRole === 'super' ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 whitespace-nowrap">
+                                ได้ตามสิทธิ์
+                              </span>
+                            ) : (
+                              (() => {
+                                const isAdvanceEnabled = Boolean(
+                                  userPermissionsMap[row.email]?.approveAdvance
+                                );
+                                const isAdvanceBusy = savingAdvanceEmail === row.email;
+                                const isSwitchDisabled =
+                                  !canToggleAdvancePermission ||
+                                  isAdvanceBusy ||
+                                  isBusy ||
+                                  isPrimaryAdmin;
+                                return (
+                                  <div className="inline-flex items-center justify-center gap-2">
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={isAdvanceEnabled}
+                                      aria-label={`สิทธิ์อนุมัติแอดวานซ์ของ ${row.displayName}`}
+                                      disabled={isSwitchDisabled}
+                                      title={
+                                        !canToggleAdvancePermission
+                                          ? 'เปิด/ปิดได้เฉพาะแอดมินหลักเท่านั้น'
+                                          : isAdvanceEnabled
+                                          ? 'คลิกเพื่อปิดสิทธิ์อนุมัติแอดวานซ์'
+                                          : 'คลิกเพื่อเปิดสิทธิ์อนุมัติแอดวานซ์'
+                                      }
+                                      onClick={() =>
+                                        setPendingAdvanceToggle({
+                                          email: row.email,
+                                          displayName: row.displayName,
+                                          nextEnabled: !isAdvanceEnabled,
+                                        })
+                                      }
+                                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-1 ${
+                                        isAdvanceEnabled
+                                          ? 'bg-emerald-600 border-emerald-600'
+                                          : 'bg-zinc-200 dark:bg-zinc-700 border-zinc-300 dark:border-zinc-600'
+                                      } ${
+                                        isSwitchDisabled
+                                          ? 'opacity-50 cursor-not-allowed'
+                                          : 'cursor-pointer'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                                          isAdvanceEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                                        }`}
+                                      />
+                                    </button>
+                                    <span
+                                      className={`text-[11px] font-semibold ${
+                                        isAdvanceEnabled
+                                          ? 'text-emerald-700 dark:text-emerald-300'
+                                          : 'text-zinc-500 dark:text-zinc-400'
+                                      }`}
+                                    >
+                                      {isAdvanceBusy ? 'กำลังบันทึก...' : isAdvanceEnabled ? 'เปิด' : 'ปิด'}
+                                    </span>
+                                  </div>
+                                );
+                              })()
                             )}
                           </td>
 
@@ -1944,7 +2076,7 @@ export function RoleManagementPage() {
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${getRoleBadgeStyle(
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${getAuditBadgeStyle(
                             log.fromRole
                           )}`}
                         >
@@ -1953,7 +2085,7 @@ export function RoleManagementPage() {
                       </td>
                       <td className="py-3 px-4">
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border ${getRoleBadgeStyle(
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border ${getAuditBadgeStyle(
                             log.toRole
                           )}`}
                         >
@@ -1974,6 +2106,89 @@ export function RoleManagementPage() {
         /* Tab 3: คู่มือสิทธิ์ (สร้างอัตโนมัติจาก PERMISSION_RULES และ getRoleCapabilities — เฉพาะ manageRoles === true) */
         <PermissionGuideSection />
       ) : null}
+
+      {/* Modal ยืนยันเปิด/ปิดสิทธิ์อนุมัติแอดวานซ์รายบุคคล (เฉพาะแอดมินหลัก) */}
+      {pendingAdvanceToggle && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="advance-perm-confirm-title"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  pendingAdvanceToggle.nextEnabled
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id="advance-perm-confirm-title"
+                  className="text-base font-bold text-zinc-900 dark:text-zinc-100"
+                >
+                  ยืนยันการ{pendingAdvanceToggle.nextEnabled ? 'เปิด' : 'ปิด'}สิทธิ์อนุมัติแอดวานซ์
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  ผู้ใช้งาน:{' '}
+                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                    {pendingAdvanceToggle.displayName}
+                  </span>{' '}
+                  <span className="font-mono">
+                    ({maskEmailForDisplay(pendingAdvanceToggle.email)})
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+              {pendingAdvanceToggle.nextEnabled ? (
+                <>
+                  ต้องการ <strong className="text-emerald-700 dark:text-emerald-300">เปิด</strong>{' '}
+                  สิทธิ์ให้บุคคลนี้สามารถ <strong>ดูและอนุมัติเงินเบิกล่วงหน้า (แอดวานซ์) ของทุกคน</strong>{' '}
+                  ใช่หรือไม่? (จะยังคงไม่เห็นเงินเดือนหรือข้อมูลลับ HR)
+                </>
+              ) : (
+                <>
+                  ต้องการ <strong className="text-rose-700 dark:text-rose-300">ปิด</strong>{' '}
+                  สิทธิ์ดูและอนุมัติเงินเบิกล่วงหน้า (แอดวานซ์) ของบุคคลนี้ใช่หรือไม่?
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingAdvanceEmail !== null}
+                onClick={() => setPendingAdvanceToggle(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={savingAdvanceEmail !== null}
+                onClick={handleConfirmAdvancePermission}
+                className={`px-4 py-2 rounded-xl text-xs font-bold text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer ${
+                  pendingAdvanceToggle.nextEnabled
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {savingAdvanceEmail
+                  ? 'กำลังบันทึก...'
+                  : pendingAdvanceToggle.nextEnabled
+                  ? 'ยืนยันเปิดสิทธิ์'
+                  : 'ยืนยันปิดสิทธิ์'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -39,6 +39,7 @@ import {
   ProfileStatusDoc,
   RoleAuditDoc,
   SystemRole,
+  UserPermissionDoc,
   UserRoleDoc,
 } from '../types';
 
@@ -1844,6 +1845,7 @@ export async function signOutEmployeeGoogleSession(): Promise<void> {
 // ===============================================================
 
 const USER_ROLES_COLLECTION = 'user_roles';
+const USER_PERMISSIONS_COLLECTION = 'user_permissions';
 const ACCESS_REQUESTS_COLLECTION = 'access_requests';
 const ROLE_AUDIT_COLLECTION = 'role_audit';
 
@@ -1922,6 +1924,104 @@ export async function fetchAllUserRoles(): Promise<Record<string, UserRoleDoc>> 
     };
   });
   return result;
+}
+
+/**
+ * ดึงสิทธิ์พิเศษรายบุคคลจาก user_permissions/{emailตัวพิมพ์เล็ก}
+ */
+export async function fetchUserPermissionByEmail(
+  email: string
+): Promise<UserPermissionDoc | null> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const ref = doc(db, USER_PERMISSIONS_COLLECTION, cleanEmail);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return null;
+  const data = snap.data() as Partial<UserPermissionDoc>;
+  return {
+    email: cleanEmail,
+    approveAdvance: data.approveAdvance === true,
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+  };
+}
+
+/**
+ * ดึงรายการสิทธิ์พิเศษรายบุคคลทั้งหมดจาก user_permissions (เฉพาะแอดมินสูงสุด)
+ */
+export async function fetchAllUserPermissions(): Promise<Record<string, UserPermissionDoc>> {
+  const snap = await getDocs(collection(db, USER_PERMISSIONS_COLLECTION));
+  const result: Record<string, UserPermissionDoc> = {};
+  snap.forEach((d) => {
+    const cleanEmail = d.id.trim().toLowerCase();
+    const data = d.data() as Partial<UserPermissionDoc>;
+    result[cleanEmail] = {
+      email: cleanEmail,
+      approveAdvance: data.approveAdvance === true,
+      updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
+      updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+    };
+  });
+  return result;
+}
+
+/**
+ * เปิด/ปิดสิทธิ์พิเศษ "อนุมัติแอดวานซ์" รายบุคคล (เฉพาะแอดมินหลักเท่านั้น)
+ * เขียนทั้ง user_permissions/{email} และ role_audit/{autoId} พร้อมกันด้วย writeBatch
+ */
+export async function setAdvancePermissionWithAudit(params: {
+  targetEmail: string;
+  enabled: boolean;
+}): Promise<UserPermissionDoc> {
+  const currentActor = auth.currentUser;
+  const isPrimaryAdminActor = Boolean(
+    currentActor &&
+      !currentActor.isAnonymous &&
+      isHrAdminEmail(currentActor.email) &&
+      (isHrAdminAuthUser(currentActor) ||
+        (isEmployeeGoogleAuthUser(currentActor) && currentActor.emailVerified !== false))
+  );
+  if (!isPrimaryAdminActor) {
+    throw new Error('เฉพาะแอดมินหลักเท่านั้นที่สามารถตั้งค่าสิทธิ์อนุมัติแอดวานซ์ได้');
+  }
+
+  const cleanTargetEmail = (params.targetEmail || '').trim().toLowerCase();
+  if (!cleanTargetEmail) {
+    throw new Error('ไม่พบอีเมลเป้าหมาย');
+  }
+  if (isHrAdminEmail(cleanTargetEmail)) {
+    throw new Error('ไม่สามารถแก้ไขสิทธิ์ของอีเมลแอดมินหลักได้');
+  }
+
+  const actorEmail = (currentActor?.email || '').trim().toLowerCase();
+  const now = Date.now();
+  const enabled = Boolean(params.enabled);
+
+  const permPayload: UserPermissionDoc = {
+    email: cleanTargetEmail,
+    approveAdvance: enabled,
+    updatedAt: now,
+    updatedBy: actorEmail,
+  };
+
+  const auditPayload: Omit<RoleAuditDoc, 'id'> = {
+    targetEmail: cleanTargetEmail,
+    fromRole: enabled ? 'advance_off' : 'advance_on',
+    toRole: enabled ? 'advance_on' : 'advance_off',
+    byEmail: actorEmail,
+    at: now,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, USER_PERMISSIONS_COLLECTION, cleanTargetEmail), permPayload);
+  batch.set(doc(collection(db, ROLE_AUDIT_COLLECTION)), auditPayload);
+  await batch.commit();
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('role-access-requests-updated'));
+  }
+
+  return permPayload;
 }
 
 /**
