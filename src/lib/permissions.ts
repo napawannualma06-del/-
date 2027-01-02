@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { onAuthStateChanged, User as FirebaseAuthUser } from 'firebase/auth';
 import { auth } from './firebase';
 import {
+  fetchRolePermissionsConfig,
   fetchUserPermissionByEmail,
   fetchUserRoleByEmail,
   isEmployeeGoogleAuthUser,
@@ -10,7 +11,13 @@ import {
   signOutEmployeeGoogleSession,
 } from './hrService';
 import { isUserAdmin, useStore } from '../store/useStore';
-import { SystemRole, UserProfile } from '../types';
+import {
+  ConfigurablePermissionKey,
+  ConfigurableSystemRole,
+  RolePermissionsMatrix,
+  SystemRole,
+  UserProfile,
+} from '../types';
 
 export interface LiveAuthRoleState {
   loading: boolean;
@@ -19,7 +26,8 @@ export interface LiveAuthRoleState {
   isGoogleAuthActive: boolean;
   authEmail: string;
   liveGoogleRole: SystemRole;
-  extraApproveAdvance: boolean;
+  rolePermissionsConfig: RolePermissionsMatrix | null;
+  userOverrides: Partial<Record<ConfigurablePermissionKey, boolean>>;
 }
 
 let currentState: LiveAuthRoleState = {
@@ -29,7 +37,8 @@ let currentState: LiveAuthRoleState = {
   isGoogleAuthActive: isEmployeeGoogleAuthUser(auth.currentUser),
   authEmail: (auth.currentUser?.email || '').trim().toLowerCase(),
   liveGoogleRole: 'employee',
-  extraApproveAdvance: false,
+  rolePermissionsConfig: null,
+  userOverrides: {},
 };
 
 const listeners = new Set<(state: LiveAuthRoleState) => void>();
@@ -65,15 +74,23 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
         isGoogleAuthActive: true,
         authEmail: email,
         liveGoogleRole: 'super',
-        extraApproveAdvance: false,
+        rolePermissionsConfig: null,
+        userOverrides: {},
       };
     } else {
       try {
-        const [roleDoc, permDoc] = await Promise.all([
+        const [roleDoc, configDoc, permDoc] = await Promise.all([
           fetchUserRoleByEmail(email),
+          fetchRolePermissionsConfig().catch(() => null),
           fetchUserPermissionByEmail(email).catch(() => null),
         ]);
         if (seq !== fetchSeq) return;
+        const mergedOverrides: Partial<Record<ConfigurablePermissionKey, boolean>> = {
+          ...(permDoc?.overrides || {}),
+        };
+        if (permDoc?.approveAdvance === true && mergedOverrides.approveAdvance === undefined) {
+          mergedOverrides.approveAdvance = true;
+        }
         currentState = {
           loading: false,
           fbUser,
@@ -81,7 +98,8 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
           isGoogleAuthActive: true,
           authEmail: email,
           liveGoogleRole: roleDoc?.role || 'employee',
-          extraApproveAdvance: Boolean(permDoc?.approveAdvance),
+          rolePermissionsConfig: configDoc?.roles || null,
+          userOverrides: mergedOverrides,
         };
       } catch {
         if (seq !== fetchSeq) return;
@@ -92,7 +110,8 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
           isGoogleAuthActive: true,
           authEmail: email,
           liveGoogleRole: 'employee',
-          extraApproveAdvance: false,
+          rolePermissionsConfig: null,
+          userOverrides: {},
         };
       }
     }
@@ -105,7 +124,8 @@ async function refreshLiveAuthRole(fbUser: FirebaseAuthUser | null) {
       isGoogleAuthActive: false,
       authEmail: email,
       liveGoogleRole: 'employee',
-      extraApproveAdvance: false,
+      rolePermissionsConfig: null,
+      userOverrides: {},
     };
   }
   notifyListeners();
@@ -279,6 +299,16 @@ export function getRoleCapabilities(role: SystemRole): RoleCapabilityItem[] {
   return capabilities;
 }
 
+export function resolveRolePermissionValue(
+  role: ConfigurableSystemRole,
+  key: ConfigurablePermissionKey,
+  config?: RolePermissionsMatrix | null
+): boolean {
+  const custom = config?.[role]?.[key];
+  if (typeof custom === 'boolean') return custom;
+  return PERMISSION_RULES[key].roles.includes(role);
+}
+
 export interface PermissionsResult {
   loading: boolean;
   isLegacyAdmin: boolean;
@@ -334,7 +364,8 @@ export function computePermissions(
     isGoogleAuthActive,
     authEmail,
     liveGoogleRole,
-    extraApproveAdvance,
+    rolePermissionsConfig,
+    userOverrides,
     loading,
   } = authState;
 
@@ -377,52 +408,59 @@ export function computePermissions(
     return allowedRoles.includes(liveRole);
   };
 
-  // 1. viewAdminDashboard (แดชบอร์ดภาพรวม): supervisor, hr, executive(ดูอย่างเดียว), super
-  const viewAdminDashboard = can(PERMISSION_RULES.viewAdminDashboard.roles);
+  // ลำดับตัดสิน: แอดมินหลัก/super ได้หมด > ค่ารายคน (เมื่อ isMatchingGoogleUser) > ตารางของสิทธิ์ > ค่าเริ่มต้นใน PERMISSION_RULES
+  const hasConfigurablePerm = (key: ConfigurablePermissionKey): boolean => {
+    if (isLegacyAdmin || isHrAdminUnlocked || liveRole === 'super') {
+      return true;
+    }
+    if (isMatchingGoogleUser && typeof userOverrides?.[key] === 'boolean') {
+      return userOverrides[key] as boolean;
+    }
+    return resolveRolePermissionValue(
+      liveRole as ConfigurableSystemRole,
+      key,
+      rolePermissionsConfig
+    );
+  };
 
-  // 2. manageCases (ลบ/โอน/แก้เคสใน Queue, CreditCheckDutyStation, AdminDashboard): supervisor, super
-  const manageCases = can(PERMISSION_RULES.manageCases.roles);
+  // 1. แดชบอร์ดภาพรวม & จัดการเคส
+  const viewAdminDashboard = hasConfigurablePerm('viewAdminDashboard');
+  const manageCases = hasConfigurablePerm('manageCases');
 
-  // 3. approveOT + แก้วันที่ OT + ตารางกะ: supervisor, hr, super; executive ดูได้แต่ไม่มีปุ่มอนุมัติ/แก้
-  const viewOTAdmin = can(PERMISSION_RULES.viewOTAdmin.roles);
-  const approveOT = can(PERMISSION_RULES.approveOT.roles);
-  const viewShiftsAdmin = can(PERMISSION_RULES.viewShiftsAdmin.roles);
-  const manageShifts = can(PERMISSION_RULES.manageShifts.roles);
+  // 2. OT & ตารางกะ (สิทธิ์แก้/อนุมัติต้องได้สิทธิ์ดูด้วยเสมอ)
+  const approveOT = hasConfigurablePerm('approveOT');
+  const viewOTAdmin = approveOT || hasConfigurablePerm('viewOTAdmin');
+  const manageShifts = hasConfigurablePerm('manageShifts');
+  const viewShiftsAdmin = manageShifts || hasConfigurablePerm('viewShiftsAdmin');
 
-  // 4. approveAdvance + แนบสลิปโอน: hr, super หรือสิทธิ์พิเศษรายคน (approveAdvance); executive ดูอย่างเดียว
-  const hasExtraAdvance = isMatchingGoogleUser && Boolean(extraApproveAdvance);
-  const viewAdvanceAdmin = can(PERMISSION_RULES.viewAdvanceAdmin.roles) || hasExtraAdvance;
-  const approveAdvance = can(PERMISSION_RULES.approveAdvance.roles) || hasExtraAdvance;
+  // 3. แอดวานซ์ (สิทธิ์อนุมัติต้องได้สิทธิ์ดูด้วยเสมอ)
+  const approveAdvance = hasConfigurablePerm('approveAdvance');
+  const viewAdvanceAdmin = approveAdvance || hasConfigurablePerm('viewAdvanceAdmin');
 
-  // 4.5 ลางาน: supervisor, hr, super อนุมัติ/ยกเลิกได้; executive ดูอย่างเดียว
-  const viewAllLeave = can(PERMISSION_RULES.viewAllLeave.roles);
-  const approveLeave = can(PERMISSION_RULES.approveLeave.roles);
+  // 4. ลางาน (สิทธิ์อนุมัติต้องได้สิทธิ์ดูด้วยเสมอ)
+  const approveLeave = hasConfigurablePerm('approveLeave');
+  const viewAllLeave = approveLeave || hasConfigurablePerm('viewAllLeave');
 
-  // 5. viewHRPrivate / payroll / 50 ทวิ / สรุปรายปี: hr, super เขียนได้; executive ดูอย่างเดียว ไม่มีปุ่มบันทึก/ยืนยัน/ลบ
-  const viewHRPrivate = can(PERMISSION_RULES.viewHRPrivate.roles);
-  const editHRPrivate = can(PERMISSION_RULES.editHRPrivate.roles);
+  // 5. ข้อมูลลับ HR & เงินเดือน & จัดการพนักงาน (manageUsers ไม่แยกตั้ง ให้เท่ากับ editHRPrivate เสมอ)
+  const editHRPrivate = hasConfigurablePerm('editHRPrivate');
+  const viewHRPrivate = editHRPrivate || hasConfigurablePerm('viewHRPrivate');
+  const manageUsers = editHRPrivate;
 
-  // 6. manageUsers (แท็บจัดการพนักงาน, UserManagementModal, อนุมัติผู้สมัคร, รีเซ็ตรหัส, EmployeeQRModal ส่วนแอดมิน, ChangePasswordModal ส่วนแอดมิน): hr, super
-  const manageUsers = can(PERMISSION_RULES.manageUsers.roles);
-
-  // 7. manageRoles (/roles) และ AdminApiIntegration (API key): super เท่านั้น
+  // 6. manageRoles (/roles) และ AdminApiIntegration (API key): super เท่านั้น
   const manageRoles = can(PERMISSION_RULES.manageRoles.roles);
   const manageApiIntegration = can(PERMISSION_RULES.manageApiIntegration.roles);
 
-  // 8. TechnicalIssueModal ส่วนแอดมิน (บันทึกแอดมิน/เปลี่ยนสถานะ): supervisor, super
-  const viewAllTechnicalIssues = can(PERMISSION_RULES.viewAllTechnicalIssues.roles);
-  const manageTechnicalIssues = can(PERMISSION_RULES.manageTechnicalIssues.roles);
+  // 7. ปัญหาเทคนิค (สิทธิ์จัดการต้องได้สิทธิ์ดูด้วยเสมอ)
+  const manageTechnicalIssues = hasConfigurablePerm('manageTechnicalIssues');
+  const viewAllTechnicalIssues =
+    manageTechnicalIssues || hasConfigurablePerm('viewAllTechnicalIssues');
 
-  // 9. HRPage: เข้าได้ถ้ามีสิทธิ์อย่างน้อย 1 แท็บ
+  // 8. HRPage: เข้าได้ถ้ามีสิทธิ์อย่างน้อย 1 แท็บ
   const canAccessHRPage =
     viewHRPrivate || viewShiftsAdmin || viewOTAdmin || viewAdvanceAdmin || viewAllLeave || manageUsers;
 
-  // ข้อ 3: คนที่เข้าด้วย Google (user.authMethod === 'google' และอีเมลตรงกับ authEmail) และมีสิทธิ์ hr, super หรือ executive ให้ปลดล็อกหน้า HR/เงินเดือนได้โดยไม่ต้องใส่รหัสผ่านแอดมิน
-  const canAutoUnlockHRByGoogle =
-    isMatchingGoogleUser &&
-    (resolvedGoogleRole === 'hr' ||
-      resolvedGoogleRole === 'super' ||
-      resolvedGoogleRole === 'executive');
+  // 9. ปลดล็อกหน้า HR / เงินเดือน ด้วย Google อัตโนมัติเมื่อคิดแล้วมีสิทธิ์ viewHRPrivate
+  const canAutoUnlockHRByGoogle = isMatchingGoogleUser && viewHRPrivate;
 
   const isExecutiveReadOnly =
     !isLegacyAdmin && !isHrAdminUnlocked && liveRole === 'executive';

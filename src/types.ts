@@ -658,14 +658,45 @@ export interface RoleAuditDoc {
   targetEmail: string;
   fromRole: string;
   toRole: string;
+  detail?: string;
   byEmail: string;
   at: number;
 }
 
-export interface UserPermissionDoc {
-  email: string; // docId = email ตัวพิมพ์เล็ก
-  approveAdvance: boolean;
+export type ConfigurablePermissionKey =
+  | 'viewAdminDashboard'
+  | 'manageCases'
+  | 'viewOTAdmin'
+  | 'approveOT'
+  | 'viewShiftsAdmin'
+  | 'manageShifts'
+  | 'viewAdvanceAdmin'
+  | 'approveAdvance'
+  | 'viewAllLeave'
+  | 'approveLeave'
+  | 'viewHRPrivate'
+  | 'editHRPrivate'
+  | 'viewAllTechnicalIssues'
+  | 'manageTechnicalIssues';
+
+export type ConfigurableSystemRole = 'employee' | 'supervisor' | 'hr' | 'executive';
+
+export type RolePermissionsMatrix = Partial<
+  Record<ConfigurableSystemRole, Partial<Record<ConfigurablePermissionKey, boolean>>>
+>;
+
+export interface RolePermissionsConfigDoc {
+  roles: RolePermissionsMatrix;
   updatedAt: number;
   updatedBy: string;
 }
+
+export interface UserPermissionDoc {
+  email: string; // docId = email ตัวพิมพ์เล็ก
+  approveAdvance?: boolean;
+  overrides?: Partial<Record<ConfigurablePermissionKey, boolean>>;
+  updatedAt: number;
+  updatedBy: string;
+}
+
 

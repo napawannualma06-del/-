@@ -51,14 +51,6 @@ service cloud.firestore {
       return isHrAdmin() || hasRole(['super']);
     }
 
-    function canHrWrite() {
-      return isHrAdmin() || hasRole(['super', 'hr']);
-    }
-
-    function canHrRead() {
-      return isHrAdmin() || hasRole(['super', 'hr', 'executive']);
-    }
-
     function myEmpId() {
       return get(/databases/$(database)/documents/login_index/$(request.auth.token.email.lower())).data.employeeId;
     }
@@ -85,51 +77,92 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/employee_logins/$(employeeId)).data.email == request.auth.token.email.lower();
     }
 
+    // ---------- สิทธิ์ที่แอดมินหลักกำหนดเอง (role_permissions/config + user_permissions/{email}) ----------
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function myRole() {
+      return exists(/databases/$(database)/documents/user_roles/$(myEmail()))
+        ? get(/databases/$(database)/documents/user_roles/$(myEmail())).data.role
+        : 'employee';
+    }
+
+    function myOverride(key) {
+      return exists(/databases/$(database)/documents/user_permissions/$(myEmail()))
+        ? get(/databases/$(database)/documents/user_permissions/$(myEmail())).data.get('overrides', {}).get(key, null)
+        : null;
+    }
+
+    function rolePerm(key, defaultRoles) {
+      return exists(/databases/$(database)/documents/role_permissions/config)
+        ? get(/databases/$(database)/documents/role_permissions/config).data.roles.get(myRole(), {}).get(key, myRole() in defaultRoles) == true
+        : myRole() in defaultRoles;
+    }
+
+    function hasPerm(key, defaultRoles) {
+      return isHrAdmin() || (
+        isGoogleUser() && isStaff() && (
+          myRole() == 'super' ||
+          (myOverride(key) != null ? myOverride(key) == true : rolePerm(key, defaultRoles))
+        )
+      );
+    }
+
+    function hasLegacyAdvance() {
+      return isGoogleUser()
+        && isStaff()
+        && myOverride('approveAdvance') == null
+        && exists(/databases/$(database)/documents/user_permissions/$(myEmail()))
+        && get(/databases/$(database)/documents/user_permissions/$(myEmail())).data.get('approveAdvance', false) == true;
+    }
+
+    function canHrWrite() {
+      return hasPerm('editHRPrivate', ['hr']);
+    }
+
+    function canHrRead() {
+      return canHrWrite() || hasPerm('viewHRPrivate', ['hr', 'executive']);
+    }
+
     function canApproveOT() {
-      return isHrAdmin() || hasRole(['supervisor', 'hr', 'super']);
+      return hasPerm('approveOT', ['supervisor', 'hr']);
     }
 
     function canViewAllOT() {
-      return isHrAdmin() || hasRole(['supervisor', 'hr', 'executive', 'super']);
-    }
-
-    function hasExtraAdvance() {
-      return isGoogleUser()
-        && isStaff()
-        && exists(/databases/$(database)/documents/user_permissions/$(request.auth.token.email.lower()))
-        && get(/databases/$(database)/documents/user_permissions/$(request.auth.token.email.lower())).data.approveAdvance == true;
+      return canApproveOT() || hasPerm('viewOTAdmin', ['supervisor', 'hr', 'executive']);
     }
 
     function canApproveAdvance() {
-      return isHrAdmin() || hasRole(['hr', 'super']) || hasExtraAdvance();
+      return hasPerm('approveAdvance', ['hr']) || hasLegacyAdvance();
     }
 
     function canViewAllAdvance() {
-      return isHrAdmin() || hasRole(['hr', 'executive', 'super']) || hasExtraAdvance();
-    }
-
-    function canViewAllLeave() {
-      return isHrAdmin() || hasRole(['supervisor', 'hr', 'executive', 'super']);
+      return canApproveAdvance() || hasPerm('viewAdvanceAdmin', ['hr', 'executive']);
     }
 
     function canApproveLeave() {
-      return isHrAdmin() || hasRole(['supervisor', 'hr', 'super']);
+      return hasPerm('approveLeave', ['supervisor', 'hr']);
+    }
+
+    function canViewAllLeave() {
+      return canApproveLeave() || hasPerm('viewAllLeave', ['supervisor', 'hr', 'executive']);
     }
 
     function canManageShifts() {
-      return isHrAdmin() || hasRole(['supervisor', 'hr', 'super']);
+      return hasPerm('manageShifts', ['supervisor', 'hr']);
     }
 
     function canManageCases() {
-      return isHrAdmin() || hasRole(['supervisor', 'super']);
-    }
-
-    function canViewAllTech() {
-      return isHrAdmin() || hasRole(['supervisor', 'executive', 'super']);
+      return hasPerm('manageCases', ['supervisor']);
     }
 
     function canManageTech() {
-      return isHrAdmin() || hasRole(['supervisor', 'super']);
+      return hasPerm('manageTechnicalIssues', ['supervisor']);
+    }
+
+    function canViewAllTech() {
+      return canManageTech() || hasPerm('viewAllTechnicalIssues', ['supervisor', 'executive']);
     }
 
     // ===============================================================
@@ -451,10 +484,11 @@ service cloud.firestore {
       allow read: if settingId == 'api_config' ? isSuperAdmin() : isStaff();
       allow write: if settingId == 'api_config'
         ? isSuperAdmin()
+        : settingId.matches('^schedule_.*$')
+        ? (canManageShifts() || canApproveLeave())
         : (
           settingId == 'shift_templates' ||
-          settingId == 'shift_prefs' ||
-          settingId.matches('^schedule_.*$')
+          settingId == 'shift_prefs'
         )
         ? canManageShifts()
         : canHrWrite();
@@ -588,6 +622,19 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
 
+    match /role_permissions/{docId} {
+      allow read: if isStaff();
+      allow create, update: if isHrAdmin()
+        && docId == 'config'
+        && hasOnlyAllowedFields(['roles', 'updatedAt', 'updatedBy'])
+        && request.resource.data.keys().hasAll(['roles', 'updatedAt', 'updatedBy'])
+        && request.resource.data.roles is map
+        && request.resource.data.roles.keys().hasOnly(['employee', 'supervisor', 'hr', 'executive'])
+        && request.resource.data.updatedAt is number
+        && request.resource.data.updatedBy is string;
+      allow delete: if isHrAdmin();
+    }
+
     match /user_permissions/{email} {
       allow read: if isSuperAdmin() || (
         request.auth != null
@@ -600,11 +647,23 @@ service cloud.firestore {
         && email is string
         && email.size() > 0
         && email.size() <= 150
-        && hasOnlyAllowedFields(['email', 'approveAdvance', 'updatedAt', 'updatedBy'])
+        && hasOnlyAllowedFields(['email', 'approveAdvance', 'overrides', 'updatedAt', 'updatedBy'])
         && request.resource.data.keys().hasAll(['email', 'approveAdvance', 'updatedAt', 'updatedBy'])
         && request.resource.data.email is string
         && request.resource.data.email == email
         && request.resource.data.approveAdvance is bool
+        && (!('overrides' in request.resource.data) || (
+          request.resource.data.overrides is map
+          && request.resource.data.overrides.keys().hasOnly([
+            'viewAdminDashboard', 'manageCases',
+            'viewOTAdmin', 'approveOT',
+            'viewShiftsAdmin', 'manageShifts',
+            'viewAdvanceAdmin', 'approveAdvance',
+            'viewAllLeave', 'approveLeave',
+            'viewHRPrivate', 'editHRPrivate',
+            'viewAllTechnicalIssues', 'manageTechnicalIssues'
+          ])
+        ))
         && request.resource.data.updatedAt is number
         && request.resource.data.updatedBy is string
         && request.resource.data.updatedBy.size() > 0

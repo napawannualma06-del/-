@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useOutletContext } from 'react-router-dom';
 import {
   Users,
   Briefcase,
@@ -36,8 +36,20 @@ const VALID_TABS: HRTabKey[] = [
   'manage_users',
 ];
 
+interface HROutletBadgeContext {
+  profile?: number;
+  ot?: number;
+  advance?: number;
+  leave?: number;
+}
+
 export function HRPage() {
   const { registeredUsers } = useStore();
+  const outletContext = useOutletContext<HROutletBadgeContext | null | undefined>();
+  const profileBadgeCount = outletContext?.profile ?? 0;
+  const otBadgeCount = outletContext?.ot ?? 0;
+  const advanceBadgeCount = outletContext?.advance ?? 0;
+  const leaveBadgeCount = outletContext?.leave ?? 0;
   const {
     loading: permissionsLoading,
     canAccessHRPage,
@@ -153,6 +165,11 @@ export function HRPage() {
               >
                 <Briefcase className="w-3.5 h-3.5 shrink-0" />
                 <span>ข้อมูลพนักงาน</span>
+                {profileBadgeCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
+                    {profileBadgeCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -201,6 +218,11 @@ export function HRPage() {
               >
                 <Clock className="w-3.5 h-3.5 shrink-0" />
                 <span>OT</span>
+                {otBadgeCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
+                    {otBadgeCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -217,6 +239,11 @@ export function HRPage() {
               >
                 <CalendarOff className="w-3.5 h-3.5 shrink-0" />
                 <span>ลา</span>
+                {leaveBadgeCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
+                    {leaveBadgeCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -233,6 +260,11 @@ export function HRPage() {
               >
                 <Banknote className="w-3.5 h-3.5 shrink-0" />
                 <span>แอดวานซ์</span>
+                {advanceBadgeCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white tabular-nums">
+                    {advanceBadgeCount}
+                  </span>
+                )}
               </button>
             )}
 

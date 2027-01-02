@@ -328,6 +328,7 @@ export function AdminAdvanceDashboard() {
 
       await updateDoc(reqRef, updatePayload);
 
+      window.dispatchEvent(new CustomEvent('advance-requests-updated'));
       setReviewingId(null);
       setAdminComment('');
       setAdminSlipData(null);
@@ -371,6 +372,7 @@ export function AdminAdvanceDashboard() {
 
     try {
       await deleteDoc(doc(db, 'advance_requests', requestId));
+      window.dispatchEvent(new CustomEvent('advance-requests-updated'));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `advance_requests/${requestId}`);
       alert('ไม่สามารถลบรายการได้ค่ะ');

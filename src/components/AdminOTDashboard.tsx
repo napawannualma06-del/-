@@ -388,6 +388,7 @@ export function AdminOTDashboard() {
         updatedAt: Date.now(),
       });
 
+      window.dispatchEvent(new CustomEvent('ot-requests-updated'));
       setReviewingId(null);
       setAdminComment('');
     } catch (error) {
@@ -404,6 +405,7 @@ export function AdminOTDashboard() {
 
     try {
       await deleteDoc(doc(db, 'overtime_requests', requestId));
+      window.dispatchEvent(new CustomEvent('ot-requests-updated'));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `overtime_requests/${requestId}`);
       alert('ไม่สามารถลบรายการได้ค่ะ');

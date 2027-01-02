@@ -29,6 +29,8 @@ import { auth, db } from './firebase';
 import {
   AccessRequestDoc,
   AccessRequestStatus,
+  ConfigurablePermissionKey,
+  ConfigurableSystemRole,
   EmployeeLoginDoc,
   EmployeeSelfSubmittedFields,
   HRPrivateData,
@@ -38,6 +40,8 @@ import {
   ProfileRequestDoc,
   ProfileStatusDoc,
   RoleAuditDoc,
+  RolePermissionsConfigDoc,
+  RolePermissionsMatrix,
   SystemRole,
   UserPermissionDoc,
   UserRoleDoc,
@@ -1845,9 +1849,35 @@ export async function signOutEmployeeGoogleSession(): Promise<void> {
 // ===============================================================
 
 const USER_ROLES_COLLECTION = 'user_roles';
+const ROLE_PERMISSIONS_COLLECTION = 'role_permissions';
+const ROLE_PERMISSIONS_CONFIG_DOC_ID = 'config';
 const USER_PERMISSIONS_COLLECTION = 'user_permissions';
 const ACCESS_REQUESTS_COLLECTION = 'access_requests';
 const ROLE_AUDIT_COLLECTION = 'role_audit';
+
+export const CONFIGURABLE_PERMISSION_KEYS: readonly ConfigurablePermissionKey[] = [
+  'viewAdminDashboard',
+  'manageCases',
+  'viewOTAdmin',
+  'approveOT',
+  'viewShiftsAdmin',
+  'manageShifts',
+  'viewAdvanceAdmin',
+  'approveAdvance',
+  'viewAllLeave',
+  'approveLeave',
+  'viewHRPrivate',
+  'editHRPrivate',
+  'viewAllTechnicalIssues',
+  'manageTechnicalIssues',
+];
+
+export const CONFIGURABLE_SYSTEM_ROLES: readonly ConfigurableSystemRole[] = [
+  'employee',
+  'supervisor',
+  'hr',
+  'executive',
+];
 
 export const SYSTEM_ROLE_LABELS: Record<SystemRole, string> = {
   employee: 'พนักงาน',
@@ -1926,6 +1956,55 @@ export async function fetchAllUserRoles(): Promise<Record<string, UserRoleDoc>> 
   return result;
 }
 
+function sanitizeUserOverrides(
+  raw: unknown
+): Partial<Record<ConfigurablePermissionKey, boolean>> {
+  const clean: Partial<Record<ConfigurablePermissionKey, boolean>> = {};
+  if (!raw || typeof raw !== 'object') return clean;
+  const obj = raw as Record<string, unknown>;
+  for (const key of CONFIGURABLE_PERMISSION_KEYS) {
+    if (typeof obj[key] === 'boolean') {
+      clean[key] = obj[key] as boolean;
+    }
+  }
+  return clean;
+}
+
+function sanitizeRolePermissionsMatrix(raw: unknown): RolePermissionsMatrix {
+  const clean: RolePermissionsMatrix = {};
+  if (!raw || typeof raw !== 'object') return clean;
+  const obj = raw as Record<string, unknown>;
+  for (const role of CONFIGURABLE_SYSTEM_ROLES) {
+    const roleMapRaw = obj[role];
+    if (roleMapRaw && typeof roleMapRaw === 'object') {
+      const roleMap: Partial<Record<ConfigurablePermissionKey, boolean>> = {};
+      const src = roleMapRaw as Record<string, unknown>;
+      for (const key of CONFIGURABLE_PERMISSION_KEYS) {
+        if (typeof src[key] === 'boolean') {
+          roleMap[key] = src[key] as boolean;
+        }
+      }
+      clean[role] = roleMap;
+    }
+  }
+  return clean;
+}
+
+function assertPrimaryAdminActor(): FirebaseAuthUser {
+  const currentActor = auth.currentUser;
+  const isPrimaryAdminActor = Boolean(
+    currentActor &&
+      !currentActor.isAnonymous &&
+      isHrAdminEmail(currentActor.email) &&
+      (isHrAdminAuthUser(currentActor) ||
+        (isEmployeeGoogleAuthUser(currentActor) && currentActor.emailVerified !== false))
+  );
+  if (!isPrimaryAdminActor || !currentActor) {
+    throw new Error('เฉพาะแอดมินหลักเท่านั้นที่สามารถตั้งค่าสิทธิ์การใช้งานได้');
+  }
+  return currentActor;
+}
+
 /**
  * ดึงสิทธิ์พิเศษรายบุคคลจาก user_permissions/{emailตัวพิมพ์เล็ก}
  */
@@ -1941,6 +2020,7 @@ export async function fetchUserPermissionByEmail(
   return {
     email: cleanEmail,
     approveAdvance: data.approveAdvance === true,
+    overrides: sanitizeUserOverrides(data.overrides),
     updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
     updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
   };
@@ -1958,6 +2038,7 @@ export async function fetchAllUserPermissions(): Promise<Record<string, UserPerm
     result[cleanEmail] = {
       email: cleanEmail,
       approveAdvance: data.approveAdvance === true,
+      overrides: sanitizeUserOverrides(data.overrides),
       updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
       updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
     };
@@ -1966,24 +2047,86 @@ export async function fetchAllUserPermissions(): Promise<Record<string, UserPerm
 }
 
 /**
- * เปิด/ปิดสิทธิ์พิเศษ "อนุมัติแอดวานซ์" รายบุคคล (เฉพาะแอดมินหลักเท่านั้น)
- * เขียนทั้ง user_permissions/{email} และ role_audit/{autoId} พร้อมกันด้วย writeBatch
+ * ดึงตารางสิทธิ์กลางที่แอดมินหลักกำหนดไว้จาก role_permissions/config
  */
-export async function setAdvancePermissionWithAudit(params: {
-  targetEmail: string;
-  enabled: boolean;
-}): Promise<UserPermissionDoc> {
-  const currentActor = auth.currentUser;
-  const isPrimaryAdminActor = Boolean(
-    currentActor &&
-      !currentActor.isAnonymous &&
-      isHrAdminEmail(currentActor.email) &&
-      (isHrAdminAuthUser(currentActor) ||
-        (isEmployeeGoogleAuthUser(currentActor) && currentActor.emailVerified !== false))
-  );
-  if (!isPrimaryAdminActor) {
-    throw new Error('เฉพาะแอดมินหลักเท่านั้นที่สามารถตั้งค่าสิทธิ์อนุมัติแอดวานซ์ได้');
+export async function fetchRolePermissionsConfig(): Promise<RolePermissionsConfigDoc | null> {
+  const ref = doc(db, ROLE_PERMISSIONS_COLLECTION, ROLE_PERMISSIONS_CONFIG_DOC_ID);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return null;
+  const data = snap.data() as Partial<RolePermissionsConfigDoc>;
+  return {
+    roles: sanitizeRolePermissionsMatrix(data.roles),
+    updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : 0,
+    updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : '',
+  };
+}
+
+/**
+ * บันทึกตารางสิทธิ์ตามระดับลง role_permissions/config พร้อมตรวจ updatedAt ป้องกันเขียนทับ และบันทึก role_audit ด้วย writeBatch
+ */
+export async function saveRolePermissionsConfigWithAudit(params: {
+  roles: RolePermissionsMatrix;
+  summary: string;
+  expectedUpdatedAt?: number;
+}): Promise<RolePermissionsConfigDoc> {
+  const currentActor = assertPrimaryAdminActor();
+
+  const latest = await fetchRolePermissionsConfig();
+  const latestUpdatedAt = latest?.updatedAt ?? 0;
+  if (
+    typeof params.expectedUpdatedAt === 'number' &&
+    latestUpdatedAt !== params.expectedUpdatedAt
+  ) {
+    throw new Error(
+      'ตารางสิทธิ์ถูกแก้ไขจากที่อื่นแล้ว กรุณากด "รีเฟรชข้อมูล" เพื่อโหลดค่าล่าสุดก่อนบันทึกใหม่'
+    );
   }
+
+  const actorEmail = (currentActor.email || '').trim().toLowerCase();
+  const now = Date.now();
+  const cleanRoles = sanitizeRolePermissionsMatrix(params.roles);
+  const cleanSummary = (params.summary || '').trim() || 'บันทึกตารางสิทธิ์ตามระดับ';
+
+  const configPayload: RolePermissionsConfigDoc = {
+    roles: cleanRoles,
+    updatedAt: now,
+    updatedBy: actorEmail,
+  };
+
+  const auditPayload: Omit<RoleAuditDoc, 'id'> = {
+    targetEmail: 'all_roles',
+    fromRole: 'role_perms',
+    toRole: 'role_perms',
+    detail: cleanSummary,
+    byEmail: actorEmail,
+    at: now,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(
+    doc(db, ROLE_PERMISSIONS_COLLECTION, ROLE_PERMISSIONS_CONFIG_DOC_ID),
+    configPayload
+  );
+  batch.set(doc(collection(db, ROLE_AUDIT_COLLECTION)), auditPayload);
+  await batch.commit();
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('role-access-requests-updated'));
+  }
+
+  return configPayload;
+}
+
+/**
+ * บันทึกสิทธิ์ปรับรายคนลง user_permissions/{email} พร้อมอัปเดต approveAdvance ให้ตรงกับ overrides.approveAdvance === true
+ * และบันทึก role_audit/{autoId} พร้อมกันด้วย writeBatch (เฉพาะแอดมินหลักเท่านั้น)
+ */
+export async function setUserOverridesWithAudit(params: {
+  targetEmail: string;
+  overrides: Partial<Record<ConfigurablePermissionKey, boolean>>;
+  summary: string;
+}): Promise<UserPermissionDoc> {
+  const currentActor = assertPrimaryAdminActor();
 
   const cleanTargetEmail = (params.targetEmail || '').trim().toLowerCase();
   if (!cleanTargetEmail) {
@@ -1993,21 +2136,25 @@ export async function setAdvancePermissionWithAudit(params: {
     throw new Error('ไม่สามารถแก้ไขสิทธิ์ของอีเมลแอดมินหลักได้');
   }
 
-  const actorEmail = (currentActor?.email || '').trim().toLowerCase();
+  const actorEmail = (currentActor.email || '').trim().toLowerCase();
   const now = Date.now();
-  const enabled = Boolean(params.enabled);
+  const cleanOverrides = sanitizeUserOverrides(params.overrides);
+  const approveAdvance = cleanOverrides.approveAdvance === true;
+  const cleanSummary = (params.summary || '').trim() || 'ปรับสิทธิ์รายบุคคล';
 
   const permPayload: UserPermissionDoc = {
     email: cleanTargetEmail,
-    approveAdvance: enabled,
+    approveAdvance,
+    overrides: cleanOverrides,
     updatedAt: now,
     updatedBy: actorEmail,
   };
 
   const auditPayload: Omit<RoleAuditDoc, 'id'> = {
     targetEmail: cleanTargetEmail,
-    fromRole: enabled ? 'advance_off' : 'advance_on',
-    toRole: enabled ? 'advance_on' : 'advance_off',
+    fromRole: 'user_perms',
+    toRole: 'user_perms',
+    detail: cleanSummary,
     byEmail: actorEmail,
     at: now,
   };
@@ -2032,6 +2179,7 @@ export async function recordRoleAudit(params: {
   fromRole: string;
   toRole: string;
   byEmail: string;
+  detail?: string;
 }): Promise<void> {
   const payload: RoleAuditDoc = {
     targetEmail: params.targetEmail.trim().toLowerCase(),
@@ -2040,6 +2188,9 @@ export async function recordRoleAudit(params: {
     byEmail: params.byEmail.trim().toLowerCase(),
     at: Date.now(),
   };
+  if (params.detail && params.detail.trim()) {
+    payload.detail = params.detail.trim();
+  }
   await addDoc(collection(db, ROLE_AUDIT_COLLECTION), payload);
 }
 
@@ -2056,6 +2207,7 @@ export async function fetchRoleAuditLogs(): Promise<RoleAuditDoc[]> {
       targetEmail: typeof data.targetEmail === 'string' ? data.targetEmail : '',
       fromRole: typeof data.fromRole === 'string' ? data.fromRole : '',
       toRole: typeof data.toRole === 'string' ? data.toRole : '',
+      detail: typeof data.detail === 'string' && data.detail ? data.detail : undefined,
       byEmail: typeof data.byEmail === 'string' ? data.byEmail : '',
       at: typeof data.at === 'number' ? data.at : 0,
     });

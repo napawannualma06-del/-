@@ -496,13 +496,23 @@ export function Layout() {
         setPendingProfileReqCount(c);
       }
     };
+    const handleRefreshOTBadge = () => {
+      refreshOTBadge();
+    };
+    const handleRefreshAdvanceBadge = () => {
+      refreshAdvanceBadge();
+    };
     const handleRefreshLeaveBadge = () => {
       refreshLeaveBadge();
     };
     window.addEventListener('hr-profile-requests-updated', handleRefreshProfileReqBadge);
+    window.addEventListener('ot-requests-updated', handleRefreshOTBadge);
+    window.addEventListener('advance-requests-updated', handleRefreshAdvanceBadge);
     window.addEventListener('leave-requests-updated', handleRefreshLeaveBadge);
     return () => {
       window.removeEventListener('hr-profile-requests-updated', handleRefreshProfileReqBadge);
+      window.removeEventListener('ot-requests-updated', handleRefreshOTBadge);
+      window.removeEventListener('advance-requests-updated', handleRefreshAdvanceBadge);
       window.removeEventListener('leave-requests-updated', handleRefreshLeaveBadge);
     };
   }, [
@@ -1315,7 +1325,14 @@ export function Layout() {
             <QuotaExceededBanner />
           </div>
         )}
-        <Outlet />
+        <Outlet
+          context={{
+            profile: pendingProfileReqCount,
+            ot: adminPendingOTCount,
+            advance: adminPendingAdvanceCount,
+            leave: adminPendingLeaveCount,
+          }}
+        />
       </main>
 
       {/* Avatar Customization Modal */}

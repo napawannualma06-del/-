@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   AlertTriangle,
-  BookOpen,
+  Check,
   CheckCircle2,
   Clock,
   ExternalLink,
@@ -14,22 +14,27 @@ import {
   Lock,
   Mail,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   UserCheck,
   UserPlus,
   Users,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import {
   AccessRequestApproveMode,
   approveAccessRequestBatch,
+  CONFIGURABLE_PERMISSION_KEYS,
+  CONFIGURABLE_SYSTEM_ROLES,
   countTotalSuperAdmins,
   fetchAllEmployeeLoginLinks,
   fetchAllUserPermissions,
@@ -37,6 +42,7 @@ import {
   fetchHRProfiles,
   fetchPendingAccessRequests,
   fetchRoleAuditLogs,
+  fetchRolePermissionsConfig,
   getLocalTodayYMD,
   HR_PRIVATE_IDLE_TIMEOUT_MS,
   isHrAdminEmail,
@@ -53,24 +59,28 @@ import {
   resolveDuplicateLoginIndexEmail,
   reverifyGoogleSessionForUnlock,
   revokeUserRoleWithAudit,
+  saveRolePermissionsConfigWithAudit,
   saveUserRoleWithAudit,
-  setAdvancePermissionWithAudit,
+  setUserOverridesWithAudit,
   signInHrAdminEmail,
   SYSTEM_ROLE_LABELS,
   VALID_SYSTEM_ROLES,
 } from '../lib/hrService';
 import {
-  getRoleCapabilities,
   PERMISSION_RULES,
-  PermissionKey,
+  resolveRolePermissionValue,
   usePermissions,
 } from '../lib/permissions';
 import { getRoleBadgeStyle } from '../lib/roleStyles';
 import { useStore } from '../store/useStore';
 import {
   AccessRequestDoc,
+  ConfigurablePermissionKey,
+  ConfigurableSystemRole,
   HRProfile,
   RoleAuditDoc,
+  RolePermissionsConfigDoc,
+  RolePermissionsMatrix,
   SystemRole,
   UserPermissionDoc,
   UserRoleDoc,
@@ -88,10 +98,79 @@ interface UnifiedRoleRow {
   updatedBy: string;
 }
 
+const PERMISSION_GROUPS: ReadonlyArray<{
+  groupTitle: string;
+  items: readonly ConfigurablePermissionKey[];
+}> = [
+  { groupTitle: 'เคสและแดชบอร์ด', items: ['viewAdminDashboard', 'manageCases'] },
+  { groupTitle: 'OT', items: ['viewOTAdmin', 'approveOT'] },
+  { groupTitle: 'ตารางกะ', items: ['viewShiftsAdmin', 'manageShifts'] },
+  { groupTitle: 'แอดวานซ์', items: ['viewAdvanceAdmin', 'approveAdvance'] },
+  { groupTitle: 'ลา', items: ['viewAllLeave', 'approveLeave'] },
+  { groupTitle: 'เงินเดือนและข้อมูลลับ', items: ['viewHRPrivate', 'editHRPrivate'] },
+  { groupTitle: 'ปัญหาเทคนิค', items: ['viewAllTechnicalIssues', 'manageTechnicalIssues'] },
+];
+
+const VIEW_TO_EDIT_PAIR: Partial<Record<ConfigurablePermissionKey, ConfigurablePermissionKey>> = {
+  viewOTAdmin: 'approveOT',
+  viewShiftsAdmin: 'manageShifts',
+  viewAdvanceAdmin: 'approveAdvance',
+  viewAllLeave: 'approveLeave',
+  viewHRPrivate: 'editHRPrivate',
+  viewAllTechnicalIssues: 'manageTechnicalIssues',
+};
+
+const EDIT_TO_VIEW_PAIR: Partial<Record<ConfigurablePermissionKey, ConfigurablePermissionKey>> = {
+  approveOT: 'viewOTAdmin',
+  manageShifts: 'viewShiftsAdmin',
+  approveAdvance: 'viewAdvanceAdmin',
+  approveLeave: 'viewAllLeave',
+  editHRPrivate: 'viewHRPrivate',
+  manageTechnicalIssues: 'viewAllTechnicalIssues',
+};
+
+type FullRolePermissionsMatrix = Record<
+  ConfigurableSystemRole,
+  Record<ConfigurablePermissionKey, boolean>
+>;
+
+function getConfigurablePermissionLabel(key: ConfigurablePermissionKey): string {
+  if (key === 'editHRPrivate') {
+    return 'แก้ข้อมูลลับ ทำเงินเดือน และจัดการพนักงาน';
+  }
+  return PERMISSION_RULES[key].menuName;
+}
+
+function buildFullMatrix(configRoles?: RolePermissionsMatrix | null): FullRolePermissionsMatrix {
+  const result = {} as FullRolePermissionsMatrix;
+  for (const role of CONFIGURABLE_SYSTEM_ROLES) {
+    const roleMap = {} as Record<ConfigurablePermissionKey, boolean>;
+    for (const key of CONFIGURABLE_PERMISSION_KEYS) {
+      roleMap[key] = resolveRolePermissionValue(role, key, configRoles);
+    }
+    result[role] = roleMap;
+  }
+  return result;
+}
+
+function resolveEffectiveUserOverrides(
+  permDoc?: UserPermissionDoc | null
+): Partial<Record<ConfigurablePermissionKey, boolean>> {
+  const merged: Partial<Record<ConfigurablePermissionKey, boolean>> = {
+    ...(permDoc?.overrides || {}),
+  };
+  if (permDoc?.approveAdvance === true && merged.approveAdvance === undefined) {
+    merged.approveAdvance = true;
+  }
+  return merged;
+}
+
 export function formatRoleLabel(role: string): string {
   if (role in SYSTEM_ROLE_LABELS) {
     return SYSTEM_ROLE_LABELS[role as SystemRole];
   }
+  if (role === 'role_perms') return 'ตารางสิทธิ์ตามระดับ';
+  if (role === 'user_perms') return 'ปรับสิทธิ์รายคน';
   if (role === 'advance_on') return 'เปิดอนุมัติแอดวานซ์';
   if (role === 'advance_off') return 'ปิดอนุมัติแอดวานซ์';
   if (role === 'pending_request') return 'คำขอสิทธิ์ใหม่';
@@ -102,6 +181,12 @@ export function formatRoleLabel(role: string): string {
 }
 
 function getAuditBadgeStyle(role: string): string {
+  if (role === 'role_perms') {
+    return 'bg-indigo-100 text-indigo-800 border-indigo-300 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800';
+  }
+  if (role === 'user_perms') {
+    return 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800';
+  }
   if (role === 'advance_on') {
     return 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
   }
@@ -190,7 +275,7 @@ export function RoleManagementPage() {
     (isHrAdminUnlocked || !isGoogleRoleManuallyLocked);
 
   const currentActorEmail = (auth.currentUser?.email || authEmail || '').trim().toLowerCase();
-  const canToggleAdvancePermission =
+  const canEditCustomPermissions =
     isFirebaseSuperVerified && isHrAdminEmail(currentActorEmail);
 
   const googleLoginEmail =
@@ -211,6 +296,8 @@ export function RoleManagementPage() {
 
   const [userRolesMap, setUserRolesMap] = useState<Record<string, UserRoleDoc>>({});
   const [userPermissionsMap, setUserPermissionsMap] = useState<Record<string, UserPermissionDoc>>({});
+  const [rolePermissionsConfig, setRolePermissionsConfig] =
+    useState<RolePermissionsConfigDoc | null>(null);
   const [employeeLinksMap, setEmployeeLinksMap] = useState<Record<string, string>>({});
   const [hrProfilesMap, setHrProfilesMap] = useState<Record<string, HRProfile>>({});
   const [pendingRequests, setPendingRequests] = useState<AccessRequestDoc[]>([]);
@@ -225,12 +312,7 @@ export function RoleManagementPage() {
   const [requestRoles, setRequestRoles] = useState<Record<string, SystemRole>>({});
   // Saving indicator per email
   const [savingEmail, setSavingEmail] = useState<string | null>(null);
-  const [savingAdvanceEmail, setSavingAdvanceEmail] = useState<string | null>(null);
-  const [pendingAdvanceToggle, setPendingAdvanceToggle] = useState<{
-    email: string;
-    displayName: string;
-    nextEnabled: boolean;
-  } | null>(null);
+  const [editingOverridesRow, setEditingOverridesRow] = useState<UnifiedRoleRow | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // Login index repair & duplicate conflict resolution state (super admin only)
@@ -252,9 +334,18 @@ export function RoleManagementPage() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const [rolesRes, permissionsRes, pendingRes, auditRes, hrDocRes, linksRes] = await Promise.all([
+      const [
+        rolesRes,
+        permissionsRes,
+        roleConfigRes,
+        pendingRes,
+        auditRes,
+        hrDocRes,
+        linksRes,
+      ] = await Promise.all([
         fetchAllUserRoles(),
         fetchAllUserPermissions().catch(() => ({} as Record<string, UserPermissionDoc>)),
+        fetchRolePermissionsConfig().catch(() => null),
         fetchPendingAccessRequests(),
         fetchRoleAuditLogs(),
         fetchHRProfiles().catch(() => ({ profiles: {} })),
@@ -263,6 +354,7 @@ export function RoleManagementPage() {
 
       setUserRolesMap(rolesRes);
       setUserPermissionsMap(permissionsRes);
+      setRolePermissionsConfig(roleConfigRes);
       setPendingRequests(pendingRes);
       setAuditLogs(auditRes);
       setHrProfilesMap(hrDocRes.profiles || {});
@@ -311,7 +403,8 @@ export function RoleManagementPage() {
     setIsGoogleRoleManuallyLocked(true);
     setUserRolesMap({});
     setUserPermissionsMap({});
-    setPendingAdvanceToggle(null);
+    setRolePermissionsConfig(null);
+    setEditingOverridesRow(null);
     setPendingRequests([]);
     setAuditLogs([]);
     setEmployeeLinksMap({});
@@ -574,37 +667,10 @@ export function RoleManagementPage() {
     }
   };
 
-  const handleConfirmAdvancePermission = async () => {
-    if (!pendingAdvanceToggle) return;
-    if (!canToggleAdvancePermission) {
-      setErrorMsg('เฉพาะแอดมินหลักเท่านั้นที่สามารถตั้งค่าสิทธิ์อนุมัติแอดวานซ์ได้');
-      setPendingAdvanceToggle(null);
-      return;
-    }
-
-    const { email, displayName, nextEnabled } = pendingAdvanceToggle;
-    setErrorMsg('');
-    setSuccessMsg('');
-    setSavingAdvanceEmail(email);
-    try {
-      await setAdvancePermissionWithAudit({
-        targetEmail: email,
-        enabled: nextEnabled,
-      });
-      setSuccessMsg(
-        `${nextEnabled ? 'เปิด' : 'ปิด'}สิทธิ์ "อนุมัติแอดวานซ์" ให้ ${displayName} (${maskEmailForDisplay(
-          email
-        )}) เรียบร้อยแล้ว`
-      );
-      setPendingAdvanceToggle(null);
-      await loadAllData();
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'เกิดข้อผิดพลาดในการตั้งค่าสิทธิ์อนุมัติแอดวานซ์');
-      setPendingAdvanceToggle(null);
-    } finally {
-      setSavingAdvanceEmail(null);
-    }
-  };
+  const savedRoleMatrix = useMemo(
+    () => buildFullMatrix(rolePermissionsConfig?.roles),
+    [rolePermissionsConfig]
+  );
 
   // รายชื่อพนักงานเดิมที่ยังไม่ได้ผูก Gmail (สำหรับตัวเลือก ข. ผูกกับพนักงานเดิม)
   const unlinkedEmployees = useMemo(() => {
@@ -1141,8 +1207,8 @@ export function RoleManagementPage() {
                   : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
               }`}
             >
-              <BookOpen className="w-4 h-4" />
-              <span>คู่มือสิทธิ์</span>
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>กำหนดสิทธิ์</span>
             </button>
           )}
         </div>
@@ -1802,7 +1868,7 @@ export function RoleManagementPage() {
                     <th className="py-3 px-3 whitespace-nowrap">ประเภทบัญชี</th>
                     <th className="py-3 px-3 whitespace-nowrap">สิทธิ์ปัจจุบัน</th>
                     <th className="py-3 px-3 whitespace-nowrap">เลือกสิทธิ์</th>
-                    <th className="py-3 px-3 whitespace-nowrap text-center">อนุมัติแอดวานซ์</th>
+                    <th className="py-3 px-3 whitespace-nowrap text-center">ปรับรายคน</th>
                     <th className="md:sticky md:right-0 md:z-10 bg-zinc-50 dark:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
                       การจัดการ
                     </th>
@@ -1906,69 +1972,40 @@ export function RoleManagementPage() {
                           </td>
 
                           <td className="py-3 px-3 text-center whitespace-nowrap">
-                            {row.currentRole === 'hr' || row.currentRole === 'super' ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 whitespace-nowrap">
-                                ได้ตามสิทธิ์
+                            {row.currentRole === 'super' || isPrimaryAdmin ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800 whitespace-nowrap">
+                                ได้ทั้งหมด (super)
                               </span>
                             ) : (
                               (() => {
-                                const isAdvanceEnabled = Boolean(
-                                  userPermissionsMap[row.email]?.approveAdvance
+                                const effectiveOverrides = resolveEffectiveUserOverrides(
+                                  userPermissionsMap[row.email]
                                 );
-                                const isAdvanceBusy = savingAdvanceEmail === row.email;
-                                const isSwitchDisabled =
-                                  !canToggleAdvancePermission ||
-                                  isAdvanceBusy ||
-                                  isBusy ||
-                                  isPrimaryAdmin;
+                                const overrideCount = Object.keys(effectiveOverrides).length;
                                 return (
-                                  <div className="inline-flex items-center justify-center gap-2">
-                                    <button
-                                      type="button"
-                                      role="switch"
-                                      aria-checked={isAdvanceEnabled}
-                                      aria-label={`สิทธิ์อนุมัติแอดวานซ์ของ ${row.displayName}`}
-                                      disabled={isSwitchDisabled}
-                                      title={
-                                        !canToggleAdvancePermission
-                                          ? 'เปิด/ปิดได้เฉพาะแอดมินหลักเท่านั้น'
-                                          : isAdvanceEnabled
-                                          ? 'คลิกเพื่อปิดสิทธิ์อนุมัติแอดวานซ์'
-                                          : 'คลิกเพื่อเปิดสิทธิ์อนุมัติแอดวานซ์'
-                                      }
-                                      onClick={() =>
-                                        setPendingAdvanceToggle({
-                                          email: row.email,
-                                          displayName: row.displayName,
-                                          nextEnabled: !isAdvanceEnabled,
-                                        })
-                                      }
-                                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-purple-500 focus:ring-offset-1 ${
-                                        isAdvanceEnabled
-                                          ? 'bg-emerald-600 border-emerald-600'
-                                          : 'bg-zinc-200 dark:bg-zinc-700 border-zinc-300 dark:border-zinc-600'
-                                      } ${
-                                        isSwitchDisabled
-                                          ? 'opacity-50 cursor-not-allowed'
-                                          : 'cursor-pointer'
-                                      }`}
-                                    >
-                                      <span
-                                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                                          isAdvanceEnabled ? 'translate-x-4' : 'translate-x-0.5'
-                                        }`}
-                                      />
-                                    </button>
-                                    <span
-                                      className={`text-[11px] font-semibold ${
-                                        isAdvanceEnabled
-                                          ? 'text-emerald-700 dark:text-emerald-300'
-                                          : 'text-zinc-500 dark:text-zinc-400'
-                                      }`}
-                                    >
-                                      {isAdvanceBusy ? 'กำลังบันทึก...' : isAdvanceEnabled ? 'เปิด' : 'ปิด'}
-                                    </span>
-                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => setEditingOverridesRow(row)}
+                                    title={
+                                      canEditCustomPermissions
+                                        ? 'คลิกเพื่อปรับสิทธิ์รายคน (14 ข้อ)'
+                                        : 'ดูสิทธิ์รายคน (แก้ไขได้เฉพาะแอดมินหลักเท่านั้น)'
+                                    }
+                                    className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                                      overrideCount > 0
+                                        ? 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-950/80'
+                                        : 'bg-zinc-50 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700'
+                                    }`}
+                                  >
+                                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                                    <span>ปรับรายคน</span>
+                                    {overrideCount > 0 && (
+                                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold bg-indigo-600 text-white">
+                                        {overrideCount}
+                                      </span>
+                                    )}
+                                  </button>
                                 );
                               })()
                             )}
@@ -2042,23 +2079,24 @@ export function RoleManagementPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-zinc-50 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-                  <th className="py-3 px-4">วัน-เวลา</th>
-                  <th className="py-3 px-4">อีเมลเป้าหมาย</th>
-                  <th className="py-3 px-4">จากสิทธิ์เดิม</th>
-                  <th className="py-3 px-4">เป็นสิทธิ์ใหม่</th>
-                  <th className="py-3 px-4">ดำเนินการโดย</th>
+                  <th className="py-3 px-4 whitespace-nowrap">วัน-เวลา</th>
+                  <th className="py-3 px-4 whitespace-nowrap">เป้าหมาย</th>
+                  <th className="py-3 px-4 whitespace-nowrap">จากสิทธิ์เดิม</th>
+                  <th className="py-3 px-4 whitespace-nowrap">เป็นสิทธิ์ใหม่</th>
+                  <th className="py-3 px-4 min-w-[200px]">รายละเอียด</th>
+                  <th className="py-3 px-4 whitespace-nowrap">ดำเนินการโดย</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
                 {loading ? (
                   <tr>
-                    <td colSpan={5} className="py-10 text-center text-zinc-500 text-xs">
+                    <td colSpan={6} className="py-10 text-center text-zinc-500 text-xs">
                       กำลังโหลดประวัติการเปลี่ยนสิทธิ์...
                     </td>
                   </tr>
                 ) : auditLogs.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-10 text-center text-zinc-500 text-xs">
+                    <td colSpan={6} className="py-10 text-center text-zinc-500 text-xs">
                       ยังไม่มีประวัติการเปลี่ยนสิทธิ์
                     </td>
                   </tr>
@@ -2071,10 +2109,12 @@ export function RoleManagementPage() {
                       <td className="py-3 px-4 text-xs text-zinc-600 dark:text-zinc-400 whitespace-nowrap">
                         {log.at ? new Date(log.at).toLocaleString('th-TH') : '-'}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-zinc-800 dark:text-zinc-200">
-                        {maskEmailForDisplay(log.targetEmail)}
+                      <td className="py-3 px-4 font-mono text-xs text-zinc-800 dark:text-zinc-200 whitespace-nowrap">
+                        {log.targetEmail === 'all_roles'
+                          ? 'ทุกตำแหน่ง (ตารางสิทธิ์)'
+                          : maskEmailForDisplay(log.targetEmail)}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border ${getAuditBadgeStyle(
                             log.fromRole
@@ -2083,7 +2123,7 @@ export function RoleManagementPage() {
                           {formatRoleLabel(log.fromRole)}
                         </span>
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border ${getAuditBadgeStyle(
                             log.toRole
@@ -2092,7 +2132,10 @@ export function RoleManagementPage() {
                           {formatRoleLabel(log.toRole)}
                         </span>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-zinc-600 dark:text-zinc-400">
+                      <td className="py-3 px-4 text-xs text-zinc-700 dark:text-zinc-300 max-w-md">
+                        {log.detail || '—'}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-zinc-600 dark:text-zinc-400 whitespace-nowrap">
                         {maskEmailForDisplay(log.byEmail)}
                       </td>
                     </tr>
@@ -2103,139 +2146,298 @@ export function RoleManagementPage() {
           </div>
         </div>
       ) : activeTab === 'guide' && isSuperAdminAccess ? (
-        /* Tab 3: คู่มือสิทธิ์ (สร้างอัตโนมัติจาก PERMISSION_RULES และ getRoleCapabilities — เฉพาะ manageRoles === true) */
-        <PermissionGuideSection />
+        /* Tab 3: กำหนดสิทธิ์ (ตารางติ๊ก 14 สิทธิ์ตามระดับ แก้ได้เฉพาะแอดมินหลัก) */
+        <RolePermissionConfigSection
+          canEdit={canEditCustomPermissions}
+          savedConfig={rolePermissionsConfig}
+          savedMatrix={savedRoleMatrix}
+          onSaved={async (msg) => {
+            setErrorMsg('');
+            setSuccessMsg(msg);
+            await loadAllData();
+          }}
+          onError={(msg) => {
+            setSuccessMsg('');
+            setErrorMsg(msg);
+          }}
+        />
       ) : null}
 
-      {/* Modal ยืนยันเปิด/ปิดสิทธิ์อนุมัติแอดวานซ์รายบุคคล (เฉพาะแอดมินหลัก) */}
-      {pendingAdvanceToggle && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="advance-perm-confirm-title"
-        >
-          <div className="w-full max-w-md bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-xl p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  pendingAdvanceToggle.nextEnabled
-                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h3
-                  id="advance-perm-confirm-title"
-                  className="text-base font-bold text-zinc-900 dark:text-zinc-100"
-                >
-                  ยืนยันการ{pendingAdvanceToggle.nextEnabled ? 'เปิด' : 'ปิด'}สิทธิ์อนุมัติแอดวานซ์
-                </h3>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  ผู้ใช้งาน:{' '}
-                  <span className="font-semibold text-zinc-800 dark:text-zinc-200">
-                    {pendingAdvanceToggle.displayName}
-                  </span>{' '}
-                  <span className="font-mono">
-                    ({maskEmailForDisplay(pendingAdvanceToggle.email)})
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
-              {pendingAdvanceToggle.nextEnabled ? (
-                <>
-                  ต้องการ <strong className="text-emerald-700 dark:text-emerald-300">เปิด</strong>{' '}
-                  สิทธิ์ให้บุคคลนี้สามารถ <strong>ดูและอนุมัติเงินเบิกล่วงหน้า (แอดวานซ์) ของทุกคน</strong>{' '}
-                  ใช่หรือไม่? (จะยังคงไม่เห็นเงินเดือนหรือข้อมูลลับ HR)
-                </>
-              ) : (
-                <>
-                  ต้องการ <strong className="text-rose-700 dark:text-rose-300">ปิด</strong>{' '}
-                  สิทธิ์ดูและอนุมัติเงินเบิกล่วงหน้า (แอดวานซ์) ของบุคคลนี้ใช่หรือไม่?
-                </>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={savingAdvanceEmail !== null}
-                onClick={() => setPendingAdvanceToggle(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 cursor-pointer"
-              >
-                ยกเลิก
-              </button>
-              <button
-                type="button"
-                disabled={savingAdvanceEmail !== null}
-                onClick={handleConfirmAdvancePermission}
-                className={`px-4 py-2 rounded-xl text-xs font-bold text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer ${
-                  pendingAdvanceToggle.nextEnabled
-                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : 'bg-rose-600 hover:bg-rose-700'
-                }`}
-              >
-                {savingAdvanceEmail
-                  ? 'กำลังบันทึก...'
-                  : pendingAdvanceToggle.nextEnabled
-                  ? 'ยืนยันเปิดสิทธิ์'
-                  : 'ยืนยันปิดสิทธิ์'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Modal ปรับสิทธิ์รายคน (14 ข้อ) */}
+      {editingOverridesRow && (
+        <IndividualOverridesModal
+          row={editingOverridesRow}
+          canEdit={canEditCustomPermissions}
+          savedMatrix={savedRoleMatrix}
+          savedDoc={userPermissionsMap[editingOverridesRow.email] || null}
+          onClose={() => setEditingOverridesRow(null)}
+          onSaved={async (msg) => {
+            setEditingOverridesRow(null);
+            setErrorMsg('');
+            setSuccessMsg(msg);
+            await loadAllData();
+          }}
+          onError={(msg) => {
+            setSuccessMsg('');
+            setErrorMsg(msg);
+          }}
+        />
       )}
     </div>
   );
 }
 
-const GUIDE_ROLE_COLUMNS: ReadonlyArray<{ role: SystemRole; shortLabel: string }> = [
+const MATRIX_ROLE_COLUMNS: ReadonlyArray<{
+  role: ConfigurableSystemRole;
+  shortLabel: string;
+}> = [
   { role: 'employee', shortLabel: 'พนักงาน' },
   { role: 'supervisor', shortLabel: 'หัวหน้า' },
   { role: 'hr', shortLabel: 'HR' },
   { role: 'executive', shortLabel: 'ผู้บริหาร' },
-  { role: 'super', shortLabel: 'super' },
 ];
 
 const BASELINE_EVERYONE_CAPABILITY = {
   menuName: 'สิทธิ์พื้นฐานที่ทุกคนทำได้',
   description:
-    'คิวงาน แชท Agent แมส QR, ส่ง OT/เบิกเงิน/แจ้งปัญหาของตัวเอง, ดูตารางกะ, แดชบอร์ดแท็บเคส',
+    'คิวงาน แชท Agent แมส QR, ส่ง OT/เบิกเงิน/ลา/แจ้งปัญหาของตัวเอง, ดูตารางกะตัวเอง, แดชบอร์ดแท็บเคส',
 };
 
-function PermissionGuideSection() {
-  const permissionKeys = useMemo(
-    () => Object.keys(PERMISSION_RULES) as PermissionKey[],
-    []
+interface MatrixDiffItem {
+  role: ConfigurableSystemRole;
+  key: ConfigurablePermissionKey;
+  from: boolean;
+  to: boolean;
+}
+
+function RolePermissionConfigSection({
+  canEdit,
+  savedConfig,
+  savedMatrix,
+  onSaved,
+  onError,
+}: {
+  canEdit: boolean;
+  savedConfig: RolePermissionsConfigDoc | null;
+  savedMatrix: FullRolePermissionsMatrix;
+  onSaved: (message: string) => Promise<void>;
+  onError: (message: string) => void;
+}) {
+  const defaultMatrix = useMemo(() => buildFullMatrix(null), []);
+  const [draftMatrix, setDraftMatrix] = useState<FullRolePermissionsMatrix>(savedMatrix);
+  const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+
+  // Sync draft when savedMatrix updates from Firestore
+  useEffect(() => {
+    setDraftMatrix(savedMatrix);
+  }, [savedMatrix]);
+
+  const changesList = useMemo<MatrixDiffItem[]>(() => {
+    const list: MatrixDiffItem[] = [];
+    for (const group of PERMISSION_GROUPS) {
+      for (const key of group.items) {
+        for (const col of MATRIX_ROLE_COLUMNS) {
+          const fromVal = savedMatrix[col.role][key];
+          const toVal = draftMatrix[col.role][key];
+          if (fromVal !== toVal) {
+            list.push({ role: col.role, key, from: fromVal, to: toVal });
+          }
+        }
+      }
+    }
+    return list;
+  }, [draftMatrix, savedMatrix]);
+
+  const differsFromDefault = useMemo(() => {
+    for (const role of CONFIGURABLE_SYSTEM_ROLES) {
+      for (const key of CONFIGURABLE_PERMISSION_KEYS) {
+        if (draftMatrix[role][key] !== defaultMatrix[role][key]) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }, [draftMatrix, defaultMatrix]);
+
+  const hasHrPrivateOpening = useMemo(
+    () =>
+      changesList.some(
+        (c) =>
+          c.to === true && (c.key === 'viewHRPrivate' || c.key === 'editHRPrivate')
+      ),
+    [changesList]
   );
+
+  const handleToggleCell = (
+    role: ConfigurableSystemRole,
+    key: ConfigurablePermissionKey,
+    checked: boolean
+  ) => {
+    if (!canEdit || saving) return;
+    setDraftMatrix((prev) => {
+      const nextRole = { ...prev[role], [key]: checked };
+      // ติ๊กแก้/อนุมัติ ให้ติ๊กดูให้อัตโนมัติ
+      if (checked) {
+        const pairedView = EDIT_TO_VIEW_PAIR[key];
+        if (pairedView) {
+          nextRole[pairedView] = true;
+        }
+      } else {
+        // เอาดูออก ให้เอาแก้/อนุมัติออกด้วย
+        const pairedEdit = VIEW_TO_EDIT_PAIR[key];
+        if (pairedEdit) {
+          nextRole[pairedEdit] = false;
+        }
+      }
+      return { ...prev, [role]: nextRole };
+    });
+  };
+
+  const handleResetToDefault = () => {
+    if (!canEdit || saving) return;
+    setDraftMatrix(defaultMatrix);
+  };
+
+  const handleCancelDraft = () => {
+    if (saving) return;
+    setDraftMatrix(savedMatrix);
+  };
+
+  const buildSummaryText = (): string => {
+    const groupedByRole = new Map<ConfigurableSystemRole, string[]>();
+    for (const c of changesList) {
+      const list = groupedByRole.get(c.role) || [];
+      list.push(`${c.to ? 'เปิด' : 'ปิด'} ${getConfigurablePermissionLabel(c.key)}`);
+      groupedByRole.set(c.role, list);
+    }
+    const parts: string[] = [];
+    for (const [role, actions] of groupedByRole.entries()) {
+      parts.push(`${SYSTEM_ROLE_LABELS[role]}: ${actions.join(', ')}`);
+    }
+    return parts.join(' | ');
+  };
+
+  const handleConfirmSave = async () => {
+    if (!canEdit || changesList.length === 0) return;
+    setSaving(true);
+    try {
+      await saveRolePermissionsConfigWithAudit({
+        roles: draftMatrix,
+        summary: buildSummaryText(),
+        expectedUpdatedAt: savedConfig?.updatedAt ?? 0,
+      });
+      setShowConfirmModal(false);
+      await onSaved(
+        `บันทึกตารางกำหนดสิทธิ์ตามระดับเรียบร้อยแล้ว (เปลี่ยนแปลง ${changesList.length} ช่อง)`
+      );
+    } catch (err: any) {
+      setShowConfirmModal(false);
+      onError(err?.message || 'เกิดข้อผิดพลาดในการบันทึกตารางสิทธิ์');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-6 shadow-sm space-y-5">
-      <div className="flex items-start gap-3">
-        <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
-          <BookOpen className="w-5 h-5" />
+      {/* Header & Action Buttons */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+            <SlidersHorizontal className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+              กำหนดสิทธิ์การใช้งานระบบตามระดับ
+            </h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+              ตารางนี้มีผลกับทั้งหน้าเว็บและกฎความปลอดภัย Firestore พร้อมกัน (แอดมินสูงสุดได้ทุกสิทธิ์เสมอ ล็อกไว้แก้ไขไม่ได้)
+            </p>
+            {savedConfig?.updatedAt ? (
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-1">
+                บันทึกล่าสุดเมื่อ {new Date(savedConfig.updatedAt).toLocaleString('th-TH')} โดย{' '}
+                <span className="font-mono">{maskEmailForDisplay(savedConfig.updatedBy)}</span>
+              </p>
+            ) : (
+              <p className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-1">
+                กำลังใช้ค่าเริ่มต้นของระบบ (ยังไม่มีการปรับแต่งตารางสิทธิ์กลาง)
+              </p>
+            )}
+          </div>
         </div>
-        <div>
-          <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
-            คู่มือสิทธิ์การใช้งานระบบตามระดับ (Role Permission Guide)
-          </h2>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            ตารางนี้อ่านค่าตรงจาก PERMISSION_RULES ในโค้ดจริงโดยอัตโนมัติ เพื่อให้ตรงกับสิทธิ์ที่ระบบบังคับใช้เสมอ
-          </p>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!canEdit ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+              <Eye className="w-3.5 h-3.5" />
+              ดูอย่างเดียว (แก้ไขได้เฉพาะแอดมินหลัก)
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={!differsFromDefault || saving}
+                onClick={handleResetToDefault}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>คืนค่าเริ่มต้น</span>
+              </button>
+              <button
+                type="button"
+                disabled={changesList.length === 0 || saving}
+                onClick={handleCancelDraft}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>ยกเลิกที่แก้</span>
+              </button>
+              <button
+                type="button"
+                disabled={changesList.length === 0 || saving}
+                onClick={() => setShowConfirmModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-sm transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>
+                  บันทึก{changesList.length > 0 ? ` (${changesList.length} ช่อง)` : ''}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Desktop View: Table built dynamically from PERMISSION_RULES */}
+      {/* Draft change indicator */}
+      {canEdit && changesList.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-semibold">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>
+              กำลังแก้ไขร่าง ({changesList.length} ช่อง — แสดงพื้นหลังสีเหลือง) กด &ldquo;บันทึก&rdquo; เพื่อยืนยันการใช้งานจริง
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Baseline Info */}
+      <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 text-xs">
+        <div className="font-bold text-emerald-900 dark:text-emerald-200">
+          ✅ {BASELINE_EVERYONE_CAPABILITY.menuName}
+        </div>
+        <p className="text-emerald-700 dark:text-emerald-300/90 mt-0.5 leading-relaxed">
+          {BASELINE_EVERYONE_CAPABILITY.description}
+        </p>
+      </div>
+
+      {/* Desktop Matrix Table (md+) */}
       <div className="hidden md:block overflow-x-auto border border-zinc-200 dark:border-zinc-800 rounded-xl">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-zinc-50 dark:bg-zinc-800/70 border-b border-zinc-200 dark:border-zinc-800 text-xs font-bold text-zinc-700 dark:text-zinc-200">
-              <th className="py-3 px-4 min-w-[260px]">เมนู / การกระทำ</th>
-              {GUIDE_ROLE_COLUMNS.map((col) => (
+              <th className="py-3 px-4 min-w-[260px]">เมนู / สิทธิ์การใช้งาน</th>
+              {MATRIX_ROLE_COLUMNS.map((col) => (
                 <th key={col.role} className="py-3 px-3 text-center whitespace-nowrap">
                   <span
                     className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border ${getRoleBadgeStyle(
@@ -2246,174 +2448,710 @@ function PermissionGuideSection() {
                   </span>
                 </th>
               ))}
+              <th className="py-3 px-3 text-center whitespace-nowrap">
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold border ${getRoleBadgeStyle(
+                    'super'
+                  )}`}
+                >
+                  <Lock className="w-3 h-3" />
+                  แอดมินสูงสุด
+                </span>
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
-            {/* แถวบนสุด: สิ่งที่ทุกคนทำได้ */}
-            <tr className="bg-emerald-50/50 dark:bg-emerald-950/20">
-              <td className="py-3.5 px-4 align-top">
-                <div className="font-bold text-emerald-900 dark:text-emerald-200">
-                  {BASELINE_EVERYONE_CAPABILITY.menuName}
-                </div>
-                <div className="text-xs text-emerald-700 dark:text-emerald-300/90 mt-0.5 leading-relaxed">
-                  {BASELINE_EVERYONE_CAPABILITY.description}
-                </div>
-              </td>
-              {GUIDE_ROLE_COLUMNS.map((col) => (
-                <td key={col.role} className="py-3.5 px-3 text-center align-middle whitespace-nowrap">
-                  <span className="text-base" title="ใช้งานได้">
-                    ✅
-                  </span>
-                </td>
-              ))}
-            </tr>
-
-            {/* แถวจาก PERMISSION_RULES */}
-            {permissionKeys.map((key) => {
-              const rule = PERMISSION_RULES[key];
-              return (
-                <tr
-                  key={key}
-                  className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors"
-                >
-                  <td className="py-3 px-4 align-top">
-                    <div className="font-semibold text-zinc-900 dark:text-zinc-100">
-                      {rule.menuName}
-                    </div>
-                    <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
-                      {rule.description}
-                    </div>
+            {PERMISSION_GROUPS.map((group) => (
+              <React.Fragment key={group.groupTitle}>
+                <tr className="bg-zinc-100/80 dark:bg-zinc-800/50">
+                  <td
+                    colSpan={6}
+                    className="py-2 px-4 text-xs font-bold text-zinc-700 dark:text-zinc-200 tracking-wide"
+                  >
+                    {group.groupTitle}
                   </td>
-                  {GUIDE_ROLE_COLUMNS.map((col) => {
-                    const hasAccess = rule.roles.includes(col.role);
-                    const isReadOnly =
-                      hasAccess && Boolean(rule.readOnlyRoles?.includes(col.role));
-
-                    return (
-                      <td
-                        key={col.role}
-                        className="py-3 px-3 text-center align-middle whitespace-nowrap"
-                      >
-                        {isReadOnly ? (
-                          <span className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                            👁️ ดูอย่างเดียว
-                          </span>
-                        ) : hasAccess ? (
-                          <span className="text-base" title="ใช้งานได้">
-                            ✅
-                          </span>
-                        ) : (
-                          <span
-                            className="text-zinc-300 dark:text-zinc-600 font-semibold select-none"
-                            aria-label="ไม่มีสิทธิ์"
-                          >
-                            —
-                          </span>
-                        )}
-                      </td>
-                    );
-                  })}
                 </tr>
-              );
-            })}
+                {group.items.map((key) => {
+                  const rule = PERMISSION_RULES[key];
+                  return (
+                    <tr
+                      key={key}
+                      className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30 transition-colors"
+                    >
+                      <td className="py-3 px-4 align-top">
+                        <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {getConfigurablePermissionLabel(key)}
+                        </div>
+                        <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                          {rule.description}
+                        </div>
+                      </td>
+                      {MATRIX_ROLE_COLUMNS.map((col) => {
+                        const checked = draftMatrix[col.role][key];
+                        const isChanged = checked !== savedMatrix[col.role][key];
+                        return (
+                          <td
+                            key={col.role}
+                            className={`py-3 px-3 text-center align-middle transition-colors ${
+                              isChanged
+                                ? 'bg-amber-100/90 dark:bg-amber-950/50 ring-1 ring-inset ring-amber-300 dark:ring-amber-700'
+                                : ''
+                            }`}
+                          >
+                            <label className="inline-flex items-center justify-center p-1.5 rounded-lg cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={!canEdit || saving}
+                                onChange={(e) =>
+                                  handleToggleCell(col.role, key, e.target.checked)
+                                }
+                                aria-label={`${getConfigurablePermissionLabel(key)} สำหรับ${col.shortLabel}`}
+                                className="w-4 h-4 rounded accent-purple-600 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                              />
+                            </label>
+                          </td>
+                        );
+                      })}
+                      <td className="py-3 px-3 text-center align-middle whitespace-nowrap bg-purple-50/40 dark:bg-purple-950/10">
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold text-purple-700 dark:text-purple-300"
+                          title="แอดมินสูงสุดได้ทุกสิทธิ์เสมอ (ล็อกไว้)"
+                        >
+                          <Lock className="w-3 h-3" />
+                          <Check className="w-3.5 h-3.5" />
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </React.Fragment>
+            ))}
           </tbody>
         </table>
       </div>
 
-      {/* Mobile View: Per-Role Cards built dynamically via getRoleCapabilities (no horizontal overflow) */}
-      <div className="md:hidden space-y-3">
-        {GUIDE_ROLE_COLUMNS.map((col) => {
-          const capabilities = getRoleCapabilities(col.role);
-          return (
-            <div
-              key={col.role}
-              className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-800/40 overflow-hidden"
-            >
-              <div className="px-4 py-3 border-b border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-bold border shrink-0 ${getRoleBadgeStyle(
-                      col.role
-                    )}`}
-                  >
-                    {col.shortLabel}
-                  </span>
-                  <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    {SYSTEM_ROLE_LABELS[col.role]}
-                  </span>
-                </div>
-                <span className="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 shrink-0">
-                  +{capabilities.length} สิทธิ์เพิ่ม
-                </span>
-              </div>
-
-              <div className="p-3.5 space-y-2.5 text-xs">
-                {/* สิทธิ์พื้นฐานที่ทุกคนทำได้ */}
-                <div className="p-2.5 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60">
-                  <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-start gap-1.5">
-                    <span className="shrink-0">✅</span>
-                    <span>{BASELINE_EVERYONE_CAPABILITY.menuName}</span>
-                  </div>
-                  <p className="text-emerald-700 dark:text-emerald-300/90 mt-1 leading-relaxed">
-                    {BASELINE_EVERYONE_CAPABILITY.description}
-                  </p>
-                </div>
-
-                {capabilities.length === 0 ? (
-                  <div className="px-2.5 py-2 text-zinc-500 dark:text-zinc-400">
-                    ใช้สิทธิ์พื้นฐานของพนักงานทั่วไป ไม่มีเมนูจัดการเพิ่มเติม
-                  </div>
-                ) : (
-                  <ul className="space-y-2">
-                    {capabilities.map((cap) => (
-                      <li
-                        key={cap.key}
-                        className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold text-zinc-900 dark:text-zinc-100 leading-snug">
-                            {cap.menuName}
-                          </span>
-                          {cap.access === 'read_only' ? (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
-                              👁️ ดูอย่างเดียว
-                            </span>
-                          ) : (
-                            <span className="shrink-0" title="ใช้งานได้">
-                              ✅
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
-                          {cap.description}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+      {/* Mobile Grouped Cards (< md) */}
+      <div className="md:hidden space-y-4">
+        {PERMISSION_GROUPS.map((group) => (
+          <div
+            key={group.groupTitle}
+            className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden bg-zinc-50/50 dark:bg-zinc-800/30"
+          >
+            <div className="px-4 py-2.5 bg-zinc-100 dark:bg-zinc-800 border-b border-zinc-200 dark:border-zinc-700 text-xs font-bold text-zinc-800 dark:text-zinc-100">
+              {group.groupTitle}
             </div>
-          );
-        })}
+            <div className="divide-y divide-zinc-200/80 dark:divide-zinc-800">
+              {group.items.map((key) => {
+                const rule = PERMISSION_RULES[key];
+                return (
+                  <div key={key} className="p-3.5 space-y-2.5 bg-white dark:bg-zinc-900">
+                    <div>
+                      <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        {getConfigurablePermissionLabel(key)}
+                      </div>
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 leading-relaxed">
+                        {rule.description}
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {MATRIX_ROLE_COLUMNS.map((col) => {
+                        const checked = draftMatrix[col.role][key];
+                        const isChanged = checked !== savedMatrix[col.role][key];
+                        return (
+                          <label
+                            key={col.role}
+                            className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold transition-colors ${
+                              isChanged
+                                ? 'bg-amber-100/90 dark:bg-amber-950/50 border-amber-400 dark:border-amber-700'
+                                : 'bg-zinc-50 dark:bg-zinc-800/60 border-zinc-200 dark:border-zinc-700'
+                            } ${!canEdit || saving ? 'opacity-75' : 'cursor-pointer'}`}
+                          >
+                            <span className="text-zinc-800 dark:text-zinc-200 truncate">
+                              {col.shortLabel}
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={!canEdit || saving}
+                              onChange={(e) =>
+                                handleToggleCell(col.role, key, e.target.checked)
+                              }
+                              className="w-4 h-4 rounded accent-purple-600 shrink-0"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-purple-50/70 dark:bg-purple-950/20 border border-purple-200/70 dark:border-purple-900/50 text-[11px] text-purple-800 dark:text-purple-300 font-semibold">
+                      <span>แอดมินสูงสุด (super)</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        ได้เสมอ (ล็อก)
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
 
-      {/* หมายเหตุสำคัญใต้ตาราง */}
-      <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 p-4 space-y-2 text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+      {/* Footer Note */}
+      <div className="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700/80 p-4 space-y-1.5 text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
         <div className="font-bold text-zinc-900 dark:text-zinc-100">หมายเหตุสำคัญ</div>
         <p>
-          <span className="font-bold text-purple-700 dark:text-purple-300">(ก)</span>{' '}
-          สิทธิ์ตามระดับในตารางนี้มีผลเฉพาะตอนเข้าสู่ระบบด้วย <strong>Google</strong> เท่านั้น
+          • <strong>จัดการพนักงาน &amp; บัญชีผู้ใช้</strong> ใช้สิทธิ์เดียวกับ{' '}
+          <strong>แก้ข้อมูลลับ ทำเงินเดือน และจัดการพนักงาน</strong> เสมอ
         </p>
         <p>
-          <span className="font-bold text-purple-700 dark:text-purple-300">(ข)</span>{' '}
-          แอดมินเดิมที่เข้าด้วย PIN (Game/Napawan) เห็นทุกเมนูเหมือนเดิม แต่การเปิดข้อมูลลับ HR
-          ต้องยืนยันตัวตนด้วย Google หรือรหัสผ่านแอดมิน
+          • <strong>จัดการสิทธิ์ (/roles)</strong> และ <strong>API เว็บหลัก</strong>{' '}
+          สงวนสิทธิ์ไว้สำหรับ <strong>แอดมินสูงสุด (super)</strong> เท่านั้น
         </p>
         <p>
-          <span className="font-bold text-purple-700 dark:text-purple-300">(ค)</span>{' '}
-          ผู้บริหารดูได้แต่แก้ไข/อนุมัติไม่ได้ โดยระบบฐานข้อมูล (Firestore Rules) บังคับสิทธิ์นี้ด้วย
+          • สิทธิ์ที่กำหนดในตารางนี้และสิทธิ์ปรับรายคนมีผลกับบัญชีที่ล็อกอินด้วย{' '}
+          <strong>Google</strong> และบังคับใช้จริงใน Firestore Rules ด้วย
         </p>
+      </div>
+
+      {/* Confirmation Modal for Saving Role Matrix */}
+      {showConfirmModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="role-matrix-confirm-title"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3
+                  id="role-matrix-confirm-title"
+                  className="text-base font-bold text-zinc-900 dark:text-zinc-100"
+                >
+                  ยืนยันการบันทึกตารางกำหนดสิทธิ์
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  สรุปการเปลี่ยนแปลงทั้งหมด {changesList.length} รายการก่อนบันทึกจริง
+                </p>
+              </div>
+            </div>
+
+            {hasHrPrivateOpening && (
+              <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 text-xs font-semibold leading-relaxed">
+                <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                <span>
+                  คำเตือน: การเปิดสิทธิ์ข้อมูลลับ HR หรือแก้ไขข้อมูลลับ/เงินเดือน จะทำให้ผู้ที่ได้รับสิทธิ์นี้{' '}
+                  <strong className="underline">จะเห็นเงินเดือน เลขบัตร และสลิปของทุกคน</strong>
+                </span>
+              </div>
+            )}
+
+            <div className="max-h-64 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800 bg-zinc-50/60 dark:bg-zinc-800/40">
+              {changesList.map((item) => (
+                <div
+                  key={`${item.role}_${item.key}`}
+                  className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-zinc-900 dark:text-zinc-100">
+                      {SYSTEM_ROLE_LABELS[item.role]}
+                    </span>
+                    <span className="text-zinc-400 mx-1.5">·</span>
+                    <span className="text-zinc-700 dark:text-zinc-300">
+                      {getConfigurablePermissionLabel(item.key)}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-bold shrink-0 ${
+                      item.to
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                    }`}
+                  >
+                    {item.to ? 'เปิด' : 'ปิด'}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setShowConfirmModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleConfirmSave}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? 'กำลังบันทึก...' : 'ยืนยันบันทึกตารางสิทธิ์'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type OverrideChoice = 'inherit' | 'allow' | 'deny';
+
+interface OverrideDiffItem {
+  key: ConfigurablePermissionKey;
+  fromChoice: OverrideChoice;
+  toChoice: OverrideChoice;
+  prevEffective: boolean;
+  nextEffective: boolean;
+}
+
+function choiceFromBool(val: boolean | undefined): OverrideChoice {
+  if (val === true) return 'allow';
+  if (val === false) return 'deny';
+  return 'inherit';
+}
+
+function formatChoiceLabel(choice: OverrideChoice, roleBaseline: boolean): string {
+  if (choice === 'allow') return 'เปิด';
+  if (choice === 'deny') return 'ปิด';
+  return `ตามสิทธิ์ (${roleBaseline ? 'ได้' : 'ไม่ได้'})`;
+}
+
+function IndividualOverridesModal({
+  row,
+  canEdit,
+  savedMatrix,
+  savedDoc,
+  onClose,
+  onSaved,
+  onError,
+}: {
+  row: UnifiedRoleRow;
+  canEdit: boolean;
+  savedMatrix: FullRolePermissionsMatrix;
+  savedDoc: UserPermissionDoc | null;
+  onClose: () => void;
+  onSaved: (message: string) => Promise<void>;
+  onError: (message: string) => void;
+}) {
+  const targetRole: ConfigurableSystemRole =
+    row.currentRole === 'super' ? 'hr' : (row.currentRole as ConfigurableSystemRole);
+
+  const initialOverrides = useMemo(
+    () => resolveEffectiveUserOverrides(savedDoc),
+    [savedDoc]
+  );
+
+  const [draftOverrides, setDraftOverrides] =
+    useState<Partial<Record<ConfigurablePermissionKey, boolean>>>(initialOverrides);
+  const [confirmStep, setConfirmStep] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+
+  useEffect(() => {
+    setDraftOverrides(initialOverrides);
+    setConfirmStep(false);
+  }, [initialOverrides, row.email]);
+
+  const computeEffective = useCallback(
+    (
+      overridesMap: Partial<Record<ConfigurablePermissionKey, boolean>>,
+      key: ConfigurablePermissionKey
+    ): boolean => {
+      if (typeof overridesMap[key] === 'boolean') {
+        return overridesMap[key] as boolean;
+      }
+      return savedMatrix[targetRole][key];
+    },
+    [savedMatrix, targetRole]
+  );
+
+  const changesList = useMemo<OverrideDiffItem[]>(() => {
+    const list: OverrideDiffItem[] = [];
+    for (const group of PERMISSION_GROUPS) {
+      for (const key of group.items) {
+        const fromChoice = choiceFromBool(initialOverrides[key]);
+        const toChoice = choiceFromBool(draftOverrides[key]);
+        if (fromChoice !== toChoice) {
+          list.push({
+            key,
+            fromChoice,
+            toChoice,
+            prevEffective: computeEffective(initialOverrides, key),
+            nextEffective: computeEffective(draftOverrides, key),
+          });
+        }
+      }
+    }
+    return list;
+  }, [initialOverrides, draftOverrides, computeEffective]);
+
+  const hasHrPrivateOpening = useMemo(
+    () =>
+      changesList.some(
+        (c) =>
+          (c.key === 'viewHRPrivate' || c.key === 'editHRPrivate') &&
+          c.nextEffective === true &&
+          c.prevEffective !== true
+      ),
+    [changesList]
+  );
+
+  const handleSetChoice = (key: ConfigurablePermissionKey, choice: OverrideChoice) => {
+    if (!canEdit || saving) return;
+    setDraftOverrides((prev) => {
+      const next = { ...prev };
+      const assign = (k: ConfigurablePermissionKey, c: OverrideChoice) => {
+        if (c === 'inherit') {
+          delete next[k];
+        } else if (c === 'allow') {
+          next[k] = true;
+        } else {
+          next[k] = false;
+        }
+      };
+
+      assign(key, choice);
+
+      // กฎติ๊กดูอัตโนมัติ:
+      // 1) เปิดแก้/อนุมัติ -> เปิดดูอัตโนมัติ
+      if (choice === 'allow') {
+        const pairedView = EDIT_TO_VIEW_PAIR[key];
+        if (pairedView) {
+          next[pairedView] = true;
+        }
+      }
+      // 2) ปิดดู -> ปิดแก้/อนุมัติอัตโนมัติ
+      if (choice === 'deny') {
+        const pairedEdit = VIEW_TO_EDIT_PAIR[key];
+        if (pairedEdit) {
+          next[pairedEdit] = false;
+        }
+      }
+      // 3) คืนดูเป็น "ตามสิทธิ์" แต่สิทธิ์เดิมไม่ได้ดู และแก้ถูกเปิดไว้ -> คืนแก้เป็น "ตามสิทธิ์" ด้วย
+      if (choice === 'inherit') {
+        const pairedEdit = VIEW_TO_EDIT_PAIR[key];
+        if (pairedEdit && !savedMatrix[targetRole][key] && next[pairedEdit] === true) {
+          delete next[pairedEdit];
+        }
+      }
+
+      return next;
+    });
+  };
+
+  const handleResetAllToInherit = () => {
+    if (!canEdit || saving) return;
+    setDraftOverrides({});
+  };
+
+  const buildSummaryText = (): string => {
+    return changesList
+      .map((c) => {
+        const actionLabel =
+          c.toChoice === 'allow'
+            ? 'เปิด'
+            : c.toChoice === 'deny'
+            ? 'ปิด'
+            : 'คืนตามสิทธิ์';
+        return `${actionLabel} ${getConfigurablePermissionLabel(c.key)}`;
+      })
+      .join(', ');
+  };
+
+  const handleConfirmSave = async () => {
+    if (!canEdit || changesList.length === 0) return;
+    setSaving(true);
+    try {
+      await setUserOverridesWithAudit({
+        targetEmail: row.email,
+        overrides: draftOverrides,
+        summary: buildSummaryText(),
+      });
+      await onSaved(
+        `บันทึกสิทธิ์รายคนให้ ${row.displayName} (${maskEmailForDisplay(
+          row.email
+        )}) เรียบร้อยแล้ว`
+      );
+    } catch (err: any) {
+      onError(err?.message || 'เกิดข้อผิดพลาดในการบันทึกสิทธิ์รายคน');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const activeOverrideCount = Object.keys(draftOverrides).length;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="individual-overrides-modal-title"
+    >
+      <div className="w-full max-w-2xl max-h-[92vh] flex flex-col bg-white dark:bg-zinc-900 rounded-2xl border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+        {/* Modal Header */}
+        <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800 flex items-start justify-between gap-3 shrink-0">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 flex items-center justify-center shrink-0">
+              <SlidersHorizontal className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3
+                id="individual-overrides-modal-title"
+                className="text-base font-bold text-zinc-900 dark:text-zinc-100 truncate"
+              >
+                {confirmStep ? 'ยืนยันการปรับสิทธิ์รายคน' : `ปรับสิทธิ์รายคน: ${row.displayName}`}
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                <span className="font-mono">{maskEmailForDisplay(row.email)}</span>
+                <span>·</span>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${getRoleBadgeStyle(
+                    row.currentRole
+                  )}`}
+                >
+                  ระดับปัจจุบัน: {SYSTEM_ROLE_LABELS[row.currentRole]}
+                </span>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  (ปรับเฉพาะคนอยู่ {activeOverrideCount} ข้อ)
+                </span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            aria-label="ปิดหน้าต่าง"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Modal Body */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {!canEdit && (
+            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-semibold">
+              <Eye className="w-4 h-4 shrink-0" />
+              <span>ดูอย่างเดียว — เฉพาะแอดมินหลักเท่านั้นที่สามารถแก้ไขสิทธิ์รายคนได้</span>
+            </div>
+          )}
+
+          {confirmStep ? (
+            <div className="space-y-4">
+              {hasHrPrivateOpening && (
+                <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 text-xs font-semibold leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                  <span>
+                    คำเตือน: การเปิดสิทธิ์ข้อมูลลับ HR หรือแก้ไขข้อมูลลับ/เงินเดือน จะทำให้บุคคลนี้{' '}
+                    <strong className="underline">จะเห็นเงินเดือน เลขบัตร และสลิปของทุกคน</strong>
+                  </span>
+                </div>
+              )}
+
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-100 dark:divide-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/40">
+                {changesList.map((item) => {
+                  const baseline = savedMatrix[targetRole][item.key];
+                  return (
+                    <div
+                      key={item.key}
+                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                        {getConfigurablePermissionLabel(item.key)}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="px-2 py-0.5 rounded-md bg-zinc-200/80 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300">
+                          {formatChoiceLabel(item.fromChoice, baseline)}
+                        </span>
+                        <span className="text-zinc-400">→</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-bold ${
+                            item.toChoice === 'allow'
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : item.toChoice === 'deny'
+                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                              : 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300'
+                          }`}
+                        >
+                          {formatChoiceLabel(item.toChoice, baseline)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {PERMISSION_GROUPS.map((group) => (
+                <div
+                  key={group.groupTitle}
+                  className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-hidden"
+                >
+                  <div className="px-4 py-2 bg-zinc-100/90 dark:bg-zinc-800 text-xs font-bold text-zinc-700 dark:text-zinc-200 border-b border-zinc-200 dark:border-zinc-700">
+                    {group.groupTitle}
+                  </div>
+                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                    {group.items.map((key) => {
+                      const roleBaseline = savedMatrix[targetRole][key];
+                      const currentChoice = choiceFromBool(draftOverrides[key]);
+                      const savedChoice = choiceFromBool(initialOverrides[key]);
+                      const isModified = currentChoice !== savedChoice;
+                      return (
+                        <div
+                          key={key}
+                          className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                            isModified
+                              ? 'bg-amber-50/90 dark:bg-amber-950/30'
+                              : 'bg-white dark:bg-zinc-900'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                              {getConfigurablePermissionLabel(key)}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                              สิทธิ์ตามระดับ ({SYSTEM_ROLE_LABELS[targetRole]}):{' '}
+                              <span
+                                className={
+                                  roleBaseline
+                                    ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                                    : 'font-bold text-zinc-500 dark:text-zinc-400'
+                                }
+                              >
+                                {roleBaseline ? 'ได้' : 'ไม่ได้'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="inline-flex items-center p-1 rounded-xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 gap-1 shrink-0 self-start sm:self-center">
+                            <button
+                              type="button"
+                              disabled={!canEdit || saving}
+                              onClick={() => handleSetChoice(key, 'inherit')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer disabled:cursor-not-allowed ${
+                                currentChoice === 'inherit'
+                                  ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xs ring-1 ring-zinc-300 dark:ring-zinc-600'
+                                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                              }`}
+                            >
+                              ตามสิทธิ์ ({roleBaseline ? 'ได้' : 'ไม่ได้'})
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canEdit || saving}
+                              onClick={() => handleSetChoice(key, 'allow')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer disabled:cursor-not-allowed ${
+                                currentChoice === 'allow'
+                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  : 'text-zinc-600 dark:text-zinc-400 hover:text-emerald-700 dark:hover:text-emerald-300'
+                              }`}
+                            >
+                              เปิด
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!canEdit || saving}
+                              onClick={() => handleSetChoice(key, 'deny')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer disabled:cursor-not-allowed ${
+                                currentChoice === 'deny'
+                                  ? 'bg-rose-600 text-white shadow-2xs'
+                                  : 'text-zinc-600 dark:text-zinc-400 hover:text-rose-700 dark:hover:text-rose-300'
+                              }`}
+                            >
+                              ปิด
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Modal Footer */}
+        <div className="px-5 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/90 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          {confirmStep ? (
+            <>
+              <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                เปลี่ยนแปลง {changesList.length} รายการ
+              </span>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setConfirmStep(false)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  ย้อนกลับ
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || !canEdit}
+                  onClick={handleConfirmSave}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {saving ? 'กำลังบันทึก...' : 'ยืนยันบันทึกสิทธิ์รายคน'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={activeOverrideCount === 0 || saving}
+                    onClick={handleResetAllToInherit}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors disabled:opacity-40 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>รีเซ็ตเป็นตามสิทธิ์ทั้งหมด</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={onClose}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
+                >
+                  {canEdit ? 'ยกเลิก' : 'ปิด'}
+                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    disabled={changesList.length === 0 || saving}
+                    onClick={() => setConfirmStep(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors disabled:opacity-40 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      บันทึก{changesList.length > 0 ? ` (${changesList.length} ข้อ)` : ''}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
 }
+
