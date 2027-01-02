@@ -1862,14 +1862,12 @@ export function RoleManagementPage() {
                 <thead>
                   <tr className="bg-zinc-50 dark:bg-zinc-800 border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
                     <th className="sticky left-0 z-10 bg-zinc-50 dark:bg-zinc-800 py-3 px-3 whitespace-nowrap group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
-                      ชื่อพนักงาน / ผู้ใช้
+                      ชื่อ / Gmail / ประเภทบัญชี
                     </th>
-                    <th className="py-3 px-3 whitespace-nowrap">Gmail (ปิดบางส่วน)</th>
-                    <th className="py-3 px-3 whitespace-nowrap">ประเภทบัญชี</th>
                     <th className="py-3 px-3 whitespace-nowrap">สิทธิ์ปัจจุบัน</th>
                     <th className="py-3 px-3 whitespace-nowrap">เลือกสิทธิ์</th>
                     <th className="py-3 px-3 whitespace-nowrap text-center">ปรับรายคน</th>
-                    <th className="md:sticky md:right-0 md:z-10 bg-zinc-50 dark:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                    <th className="bg-zinc-50 dark:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap">
                       การจัดการ
                     </th>
                   </tr>
@@ -1877,13 +1875,13 @@ export function RoleManagementPage() {
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800 text-sm">
                   {loading ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-zinc-500 text-xs">
+                      <td colSpan={5} className="py-10 text-center text-zinc-500 text-xs">
                         กำลังโหลดข้อมูลสิทธิ์ผู้ใช้งาน...
                       </td>
                     </tr>
                   ) : filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-zinc-500 text-xs">
+                      <td colSpan={5} className="py-10 text-center text-zinc-500 text-xs">
                         ไม่พบรายชื่อผู้ใช้งานที่ผูก Gmail หรือมีสิทธิ์ในระบบ
                       </td>
                     </tr>
@@ -1904,45 +1902,45 @@ export function RoleManagementPage() {
                           key={row.email}
                           className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors group"
                         >
-                          <td className="sticky left-0 z-10 bg-white dark:bg-zinc-900 group-hover:bg-zinc-50 dark:group-hover:bg-zinc-800 py-3 px-3 max-w-[160px] sm:max-w-[230px] transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
-                            <div className="font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                          <td className="sticky left-0 z-10 bg-white dark:bg-zinc-900 group-hover:bg-zinc-50 dark:group-hover:bg-zinc-800 py-3 px-3 max-w-[200px] sm:max-w-[300px] transition-colors group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-left=true]/scroll:shadow-[6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100 break-words">
                               {row.displayName}
                             </div>
                             {row.position && (
-                              <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                              <div className="text-xs text-zinc-500 dark:text-zinc-400 break-words">
                                 {row.position}
                               </div>
                             )}
-                          </td>
-
-                          <td className="py-3 px-3 font-mono text-xs text-zinc-700 dark:text-zinc-300 whitespace-nowrap">
-                            {maskEmailForDisplay(row.email)}
+                            <div className="font-mono text-xs text-zinc-700 dark:text-zinc-300 break-all mt-1">
+                              {maskEmailForDisplay(row.email)}
+                            </div>
+                            <div className="mt-1">
+                              {row.isLinkedEmployee ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800 whitespace-nowrap">
+                                  ผูกกับพนักงานแล้ว
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700 whitespace-nowrap">
+                                  บัญชีสิทธิ์เฉพาะ (user_roles)
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td className="py-3 px-3 whitespace-nowrap">
-                            {row.isLinkedEmployee ? (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800 whitespace-nowrap">
-                                ผูกกับพนักงานแล้ว
+                            <div>
+                              <span
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${getRoleBadgeStyle(
+                                  row.currentRole
+                                )}`}
+                              >
+                                {SYSTEM_ROLE_LABELS[row.currentRole]}
                               </span>
-                            ) : (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 text-zinc-600 border border-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700 whitespace-nowrap">
-                                บัญชีสิทธิ์เฉพาะ (user_roles)
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="py-3 px-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${getRoleBadgeStyle(
-                                row.currentRole
-                              )}`}
-                            >
-                              {SYSTEM_ROLE_LABELS[row.currentRole]}
-                            </span>
+                            </div>
                             {!row.hasUserRoleDoc && (
-                              <span className="ml-1.5 text-[11px] text-zinc-400 whitespace-nowrap">
+                              <div className="mt-1 text-[11px] text-zinc-400 whitespace-nowrap">
                                 (ค่าเริ่มต้น)
-                              </span>
+                              </div>
                             )}
                           </td>
 
@@ -2011,7 +2009,7 @@ export function RoleManagementPage() {
                             )}
                           </td>
 
-                          <td className="md:sticky md:right-0 md:z-10 bg-white dark:bg-zinc-900 group-hover:bg-zinc-50 dark:group-hover:bg-zinc-800 py-3 px-3 text-right whitespace-nowrap transition-colors group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_10px_-6px_rgba(24,24,27,0.2)] dark:group-data-[can-scroll-right=true]/scroll:md:shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.7)]">
+                          <td className="py-3 px-3 text-right whitespace-nowrap">
                             {isSelf ? (
                               <span className="text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">
                                 บัญชีของคุณ (ห้ามแก้สิทธิ์ตัวเอง)
